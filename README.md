@@ -23,8 +23,13 @@ When one person's agent works on something, the next person's agent already know
 | **Audit trail** | `sticky-note audit` (and the `get_audit_trail` MCP tool) records who created, resumed or closed a thread, and who claimed a file, with timestamps — "who changed what with AI, and when." |
 | **MCP server** | Tools any MCP-capable agent can call on purpose: check overlaps before editing, search past work before starting, see who's active, read a file's history, claim files, close a thread, see the audit trail. `init` registers it in `.mcp.json`. This also covers Cursor, Windsurf and other tools without hooks. |
 | **CLI** | List, show, create, close, resume and sync threads; claim files; see who's active; see the audit trail; preview exactly what agents are shown. |
+| **Transcripts** | Each session's transcript is saved to its thread when the session ends, with recognizable secrets redacted. Read it with `sticky-note transcript <id>`. |
+| **Line attribution** | `sticky-note blame <file>` shows which thread wrote each line, via git blame. Lines from commits made outside a session show as "no thread". |
+| **Lifecycle** | `sticky-note gc` marks active threads with no activity for `staleDays` as stale (they still show in `threads`). Stuck threads are left alone. Closed threads idle for that long expire to tombstones: only the id, author and dates remain. |
+| **Overlap check** | `sticky-note overlap` lists teammates' claims and open threads on the files you name, or on files with uncommitted changes. |
+| **Agent notes** | The MCP `write_thread` tool lets an agent record notes, touched files and failed approaches on a new or existing thread, and mark it stuck. |
 
-**Not built yet** (planned for Release 1): automatic stuck detection, transcript capture and line-level AI blame, the remote MCP server and transcript/environment MCP tools, Copilot CLI and Codex support, the cloud backend (real-time presence without git), and environment sync.
+**Not built yet** (planned for Release 1): automatic stuck detection, the remote MCP server, Copilot CLI and Codex support, the cloud backend (real-time presence without git), and environment sync.
 
 ## Requirements
 
@@ -85,12 +90,42 @@ git commit -m "Set up sticky-note"
 
 1. Open Claude Code **in the repo root**. If your editor opens a parent folder, Claude Code won't load the repo's hooks.
 2. Run `/hooks`. You should see sticky-note on `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` and `SessionEnd`. Approve them if prompted.
-3. Run `/mcp`. `sticky-note` should be listed as connected with 9 tools. Approve the project server if prompted.
+3. Run `/mcp`. `sticky-note` should be listed as connected with 13 tools. Approve the project server if prompted.
 4. Ask Claude something and let it finish the turn, then in a terminal:
    ```sh
    sticky-note threads
    ```
    Your session appears as a thread, titled from your first prompt.
+
+### Configuration
+
+Settings live in `.sticky-note/config.json`. `init` writes it with the defaults below; a missing key takes its default. Commit the file to share settings with the team. Keys are camelCase.
+
+| Key | Default | What it does |
+|---|---|---|
+| `dataBranch` | `sticky-note/context` | Git branch that holds thread data |
+| `remote` | `origin` | Remote the data branch syncs with |
+| `captureTranscripts` | `true` | Save each session's transcript to its thread when the session ends |
+| `redactTranscripts` | `true` | Scrub recognizable secrets from transcripts and notes before they're written |
+| `staleDays` | `14` | Days without activity before an open thread goes stale, and a closed one expires (see `gc`) |
+| `conventions` | `[]` | Short team rules shown to agents at session start |
+| `injectTokenBudget` | `1000` | Approximate token cap on the context injected per hook event |
+
+The v3 `sticky-note-config.json` keys were snake_case (`stale_days`, `capture_transcripts`). They don't carry over; use the camelCase names above.
+
+### Upgrading from v3
+
+If the repo has v3 data on the `sticky-note/data` branch, import it:
+
+```sh
+sticky-note migrate-v3 --dry-run     # count what would be imported
+sticky-note migrate-v3               # import threads and transcripts
+sticky-note sync                     # share the imported threads
+```
+
+- `--branch <name>` reads a different v3 data branch. Threads already here are skipped, so re-running is safe.
+- v3 audit entries are not imported. The v3 branch keeps them.
+- `sticky-note reset --force` deletes every thread and transcript for the whole team once synced. It is destructive and team-wide; only run it when you mean to delete everything.
 
 ## Try it: two-person demo
 
@@ -168,6 +203,9 @@ Agents call these on their own; the server tells them when (for example, check o
 | `close_thread(id, summary?)` | Mark a goal done (only when the user confirms) |
 | `claim_files(files, reason?, hours?)` | Claim files for the user |
 | `get_audit_trail(author?, threadId?)` | Who created, resumed or closed threads, and who claimed files, and when |
+| `get_line_attribution(file, startLine?, endLine?)` | Which thread wrote each line of a file (git blame mapped to threads) |
+| `get_full_transcript(id)` | The captured transcript(s) for a thread, redacted. Long transcripts are cut off |
+| `write_thread(id?, title?, notes?, files?, failedApproaches?, status?)` | Record notes, files and failed approaches on a new thread (no `id`; `title` required) or an existing one. `status: "stuck"` marks it blocked |
 
 The server reads local data and starts a background sync when it launches. To use it from another MCP client (Cursor, Windsurf, …), point the client at `sticky-note mcp`, run in the repo.
 
@@ -182,7 +220,7 @@ The server reads local data and starts a background sync when it launches. To us
 | `sticky-note new "<title>"` | Start a thread by hand. `-f <file>` (repeatable), `-t bugfix`, `-m "<notes>"` |
 | `sticky-note close <id>` | Mark a thread done. `-s "<summary>"` is appended to its notes |
 | `sticky-note resume <id-or-words>` | Continue a thread: your next prompt (new session or this one) attaches to it. Reopens a closed thread |
-| `sticky-note audit` | Who created, resumed or closed threads, and who claimed files. `--author`, `--thread <id>`, `-n <limit>` |
+| `sticky-note audit` | Who created, resumed or closed threads, and who claimed files. `--author`, `--thread <id>`, `--file <path>`, `--since <date>`, `-n <limit>` |
 | `sticky-note sync` | Pull teammates' threads and push yours now |
 | `sticky-note who` | Whose agents are active right now (a heartbeat in the last 30 min), on what, plus active claims. `-r` includes the last 24h |
 | `sticky-note claim <files...>` | Tell teammates you're working on files; their agents are warned before editing them. `-m "<reason>"`, `--hours 2` (default 8) |
@@ -190,6 +228,12 @@ The server reads local data and starts a background sync when it launches. To us
 | `sticky-note claims` | List everyone's active claims |
 | `sticky-note mcp` | Run the MCP server on stdio (MCP clients start this from `.mcp.json`) |
 | `sticky-note context` | Preview what an agent would be shown. `-p "<prompt>"`, `-f <file>`, `-a` to see every thread's score and reasons |
+| `sticky-note blame <file>` | Which thread wrote each line of a file, via git blame. `--lines <a-b>` limits the output |
+| `sticky-note transcript <id>` | The conversation behind a thread: prompts, replies and tool calls. `--list` shows sessions and line counts; `--raw` prints the JSONL |
+| `sticky-note overlap [files...]` | Teammates' claims and open threads on the given files, or on files with uncommitted changes if none are given |
+| `sticky-note gc` | Mark idle open threads stale and expire old closed ones (see [Configuration](#configuration)). `--dry-run` shows what would change |
+| `sticky-note reset --force` | Delete all threads and transcripts for the whole team; the deletion is shared on the next `sync`. `--keep-audit` keeps the audit trail. Claims are not touched |
+| `sticky-note migrate-v3` | Import threads and transcripts from a v3 data branch (`sticky-note/data` by default). `--branch <name>`, `--dry-run` |
 
 Every command accepts `--json` (machine-readable output), `--cwd <dir>` and `-h`/`--help`.
 

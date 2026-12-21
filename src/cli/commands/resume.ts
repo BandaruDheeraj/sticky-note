@@ -51,6 +51,10 @@ export const resumeCommand = defineCommand({
       thread = results[0]!.thread;
     }
 
+    if (thread.status === 'expired') {
+      throw new CliError(`Thread ${thread.id} has expired; only its id and author are kept.`, 1, 'Start a new thread with a prompt instead.');
+    }
+
     const resume = new ResumeIntentStore(await localStateDir(services.git()));
     await resume.set(thread.id);
 

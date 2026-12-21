@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { samePerson, type Person, type Thread } from '../core/thread.js';
+import { isOpen, samePerson, type Person, type Thread } from '../core/thread.js';
 
 const HOUR = 3_600_000;
 /** An open session with a heartbeat this recent counts as being worked on right now. */
@@ -39,7 +39,7 @@ export function lastActiveAt(thread: Thread): number | null {
 /** Someone's agent is working on this thread right now: an open session with a recent heartbeat. */
 export function isLive(thread: Thread, now: Date): boolean {
   const active = lastActiveAt(thread);
-  return thread.status !== 'closed' && active !== null && now.getTime() - active < LIVE_WINDOW_MS;
+  return isOpen(thread) && active !== null && now.getTime() - active < LIVE_WINDOW_MS;
 }
 
 export function isMine(thread: Thread, me: Person): boolean {
@@ -48,8 +48,8 @@ export function isMine(thread: Thread, me: Person): boolean {
 
 /**
  * Score threads for relevance to what the user is doing. Signals: file overlap,
- * stuck status, live work, same branch, recency. Closed threads only count when
- * they touched the same files (their failed approaches are still worth knowing).
+ * stuck status, live work, same branch, recency. Closed and stale threads only count when
+ * they touched the same files (their failed approaches are still worth knowing). Expired ones never count.
  */
 export function rankThreads(threads: Thread[], input: RelevanceInput): RankedThread[] {
   const exclude = new Set(input.excludeThreadIds ?? []);
@@ -58,9 +58,9 @@ export function rankThreads(threads: Thread[], input: RelevanceInput): RankedThr
   const ranked: RankedThread[] = [];
 
   for (const thread of threads) {
-    if (exclude.has(thread.id)) continue;
+    if (exclude.has(thread.id) || thread.status === 'expired') continue;
     const matchedFiles = thread.files.filter((f) => files.has(f) || mentions(text, f));
-    if (thread.status === 'closed' && matchedFiles.length === 0) continue;
+    if (!isOpen(thread) && matchedFiles.length === 0) continue;
 
     const reasons: string[] = [];
     let score = 0;
@@ -80,9 +80,9 @@ export function rankThreads(threads: Thread[], input: RelevanceInput): RankedThr
       score += DEFAULT_BRANCHES.has(input.branch) ? 0.5 : 1.5;
       reasons.push(`same branch (${input.branch})`);
     }
-    if (thread.status === 'closed') {
+    if (!isOpen(thread)) {
       score *= 0.5;
-      reasons.push('closed');
+      reasons.push(thread.status);
     }
     if (isMine(thread, input.me)) score *= 0.6; // teammates' work is what you're least likely to know
 
@@ -102,7 +102,7 @@ export function findOverlaps(threads: Thread[], file: string, input: Pick<Releva
     .filter(
       (t) =>
         !exclude.has(t.id) &&
-        t.status !== 'closed' &&
+        isOpen(t) &&
         !isMine(t, input.me) &&
         t.files.includes(file) &&
         input.now.getTime() - Date.parse(t.updatedAt) < OVERLAP_WINDOW_MS,

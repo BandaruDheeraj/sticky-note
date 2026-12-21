@@ -1,4 +1,4 @@
-import type { FailedApproach, Person, SessionRef, Thread } from './thread.js';
+import { expireThread, type FailedApproach, type Person, type SessionRef, type Thread } from './thread.js';
 
 /**
  * Combine two versions of the same thread edited on different machines.
@@ -8,11 +8,13 @@ import type { FailedApproach, Person, SessionRef, Thread } from './thread.js';
  *  - status, narrative, title, work type, branch: the most recently updated version
  *  - closed beats open: a teammate's agent that kept working without seeing
  *    the close shouldn't silently reopen the thread
+ *  - expired beats everything: it's a retention decision, and its content must not come back
  *  - author and createdAt: from the original creation
  */
 export function mergeThreads(a: Thread, b: Thread): Thread {
   if (a.id !== b.id) throw new Error(`Cannot merge different threads ${a.id} and ${b.id}`);
   const [older, newer] = order(a, b);
+  if (a.status === 'expired' || b.status === 'expired') return expireThread(newer, new Date(newer.updatedAt));
   const closed = [a, b].filter((t) => t.status === 'closed').sort((x, y) => (x.closedAt ?? '').localeCompare(y.closedAt ?? ''));
   const firstCreated = a.createdAt <= b.createdAt ? a : b;
 

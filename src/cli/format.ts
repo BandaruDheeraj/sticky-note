@@ -16,7 +16,11 @@ export function statusLabel(out: Output, status: ThreadStatus): string {
       return out.style(status, 'green');
     case 'stuck':
       return out.style(status, 'yellow', 'bold');
+    case 'stale':
+      return out.style(status, 'dim');
     case 'closed':
+      return out.style(status, 'dim');
+    case 'expired':
       return out.style(status, 'dim');
   }
 }

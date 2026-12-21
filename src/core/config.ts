@@ -14,6 +14,16 @@ export const Config = z.object({
   dataBranch: z.string().min(1).default(DEFAULT_DATA_BRANCH),
   /** Remote to sync the data branch with. */
   remote: z.string().min(1).default('origin'),
+  /** Store each session's full transcript on the data branch when it ends. */
+  captureTranscripts: z.boolean().default(true),
+  /** Scrub recognizable secrets from transcripts and prompt notes before they're written. */
+  redactTranscripts: z.boolean().default(true),
+  /** Open threads with no activity for this many days become stale; closed ones expire after the same time. */
+  staleDays: z.number().positive().default(14),
+  /** Short team rules shown to agents at session start. */
+  conventions: z.array(z.string()).default([]),
+  /** Approximate token cap for context injected into an agent per hook event. */
+  injectTokenBudget: z.number().int().positive().default(1000),
 });
 export type Config = z.infer<typeof Config>;
 

@@ -4,7 +4,10 @@ import type { Services } from '../cli/context.js';
 import { flattenAudit } from '../core/audit.js';
 import { activeClaims, addClaims, ClaimSet, DEFAULT_CLAIM_HOURS, ownerKey } from '../core/claim.js';
 import { AmbiguousIdError } from '../core/store/thread-store.js';
-import { closeThread, samePerson, type Thread } from '../core/thread.js';
+import { lineAttribution } from '../core/blame.js';
+import { GitError } from '../core/git.js';
+import { redactSecrets } from '../core/redact.js';
+import { addNotes, closeThread, createThread, samePerson, type FailedApproach, type Thread } from '../core/thread.js';
 import { repoRelative } from '../hooks/edited-files.js';
 import { fileHistory, overlapsFor, searchThreads } from '../surfacing/queries.js';
 import { isLive, lastActiveAt } from '../surfacing/relevance.js';
@@ -43,7 +46,7 @@ export function createMcpServer(services: Services, version: string): McpServer 
       title: 'List threads',
       description: 'List team threads (one per agent session or goal), newest first. Open threads only unless status is given.',
       inputSchema: {
-        status: z.enum(['open', 'active', 'stuck', 'closed', 'all']).default('open').describe('"open" = active or stuck'),
+        status: z.enum(['open', 'active', 'stuck', 'stale', 'closed', 'all']).default('open').describe('"open" = active, stuck or stale'),
         author: z.string().optional().describe('Name or email'),
         limit: z.number().int().min(1).max(100).default(20),
       },
@@ -51,7 +54,7 @@ export function createMcpServer(services: Services, version: string): McpServer 
     },
     async ({ status, author, limit }) => {
       const store = await services.store();
-      const statuses = status === 'all' ? undefined : status === 'open' ? (['active', 'stuck'] as const) : [status];
+      const statuses = status === 'all' ? undefined : status === 'open' ? (['active', 'stuck', 'stale'] as const) : [status];
       const { threads } = await store.list({ status: statuses ? [...statuses] : undefined, author });
       if (threads.length === 0) return text('No matching threads.');
       return text(threads.slice(0, limit).map((t) => summaryLine(t, now())).join('\n'));
@@ -178,6 +181,7 @@ export function createMcpServer(services: Services, version: string): McpServer 
     async ({ id, summary }) => {
       const found = await findThread(services, id);
       if ('error' in found) return error(found.error);
+      if (found.thread.status === 'expired') return error(`Thread ${found.thread.id} has expired and can't be closed.`);
       if (found.thread.status === 'closed') return text(`Thread ${found.thread.id} was already closed.`);
       const closed = closeThread(found.thread, { summary });
       const store = await services.store();
@@ -245,8 +249,142 @@ export function createMcpServer(services: Services, version: string): McpServer 
     },
   );
 
+  server.registerTool(
+    'get_line_attribution',
+    {
+      title: 'Line attribution',
+      description:
+        'Which thread wrote each line of a file (git blame mapped to threads). Lines from commits outside a sticky-note session show as "no thread". ' +
+        'Use get_full_transcript on a thread id to read the conversation behind a line.',
+      inputSchema: {
+        file: z.string(),
+        startLine: z.number().int().min(1).optional(),
+        endLine: z.number().int().min(1).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ file, startLine, endLine }) => {
+      const [path] = await repoFiles([file]);
+      if (!path) return error(`${file} is outside the repository.`);
+      if (endLine !== undefined && startLine === undefined) return error('endLine needs startLine.');
+      const { threads } = await (await services.store()).list();
+      const root = await services.repoRoot();
+      let ranges;
+      try {
+        ranges = await lineAttribution(services.git().at(root), path, threads, startLine ? { start: startLine, end: endLine } : undefined);
+      } catch (err) {
+        if (err instanceof GitError) return error(`Could not blame ${path}: ${err.stderr.trim()}`);
+        throw err;
+      }
+      if (ranges.length === 0) return text(`Nothing to blame in ${path} for that range.`);
+      return text(
+        ranges
+          .map((r) => {
+            const where = r.start === r.end ? `${r.start}` : `${r.start}-${r.end}`;
+            const who = r.thread
+              ? `thread ${r.thread.id} "${r.thread.title}" by ${r.thread.author.name}`
+              : r.uncommitted
+                ? 'uncommitted'
+                : 'no thread';
+            return `- lines ${where}: ${who}${r.uncommitted ? '' : ` (commit ${r.sha.slice(0, 7)})`}`;
+          })
+          .join('\n'),
+      );
+    },
+  );
+
+  server.registerTool(
+    'get_full_transcript',
+    {
+      title: 'Full transcript',
+      description:
+        'The captured session transcript(s) for a thread, as raw JSONL with secrets redacted. Long transcripts are cut off; ' +
+        'the person can run "sticky-note transcript <id> --raw" for the whole thing.',
+      inputSchema: { id: z.string().describe('Thread id or unique prefix') },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ id }) => {
+      const found = await findThread(services, id);
+      if ('error' in found) return error(found.error);
+      const store = await services.store();
+      const refs = await store.listTranscripts(found.thread.id);
+      if (refs.length === 0) return text(`No transcript captured for thread ${found.thread.id}.`);
+      const parts: string[] = [];
+      let size = 0;
+      for (const ref of refs) {
+        const block = `# session ${ref.sessionId}\n${await store.readTranscript(ref)}`;
+        const room = MAX_TRANSCRIPT_CHARS - size;
+        if (block.length > room) {
+          // Keep the start of the session, which says what was asked, and say where the rest is.
+          parts.push(`${block.slice(0, Math.max(room - 200, 0))}\n# …cut off to fit the response. Run "sticky-note transcript ${found.thread.id} --raw" for the rest.`);
+          break;
+        }
+        parts.push(block);
+        size += block.length;
+      }
+      return text(parts.join('\n\n'));
+    },
+  );
+
+  server.registerTool(
+    'write_thread',
+    {
+      title: 'Write thread',
+      description:
+        "Record your work in the team's thread: notes, the files you touched, and approaches that didn't work. " +
+        'Without an id, starts a new thread for this work. With an id, adds to that thread. Use it for dead ends worth sharing; do not record secrets.',
+      inputSchema: {
+        id: z.string().optional().describe('Existing thread id or prefix to add to; omit to start a new thread'),
+        title: z.string().optional().describe('Required when starting a new thread'),
+        notes: z.string().optional().describe('What was done or learned, appended to the thread'),
+        files: z.array(z.string()).optional(),
+        failedApproaches: z
+          .array(z.object({ description: z.string(), reason: z.string().optional() }))
+          .optional()
+          .describe("Approaches that didn't work, and why"),
+        status: z.enum(['active', 'stuck']).optional().describe('"stuck" when blocked and needing a teammate'),
+      },
+    },
+    async ({ id, title: rawTitle, notes: rawNotes, files, failedApproaches: rawFailures, status }) => {
+      const at = now().toISOString();
+      const [me, store, paths, { config }] = await Promise.all([services.identity(), services.store(), repoFiles(files ?? []), services.config()]);
+      // Agent-written text is stored like hook-captured notes, so it gets the same secret scrubbing.
+      const clean = (s: string) => (config.redactTranscripts ? redactSecrets(s) : s);
+      const title = rawTitle && clean(rawTitle);
+      const notes = rawNotes && clean(rawNotes);
+      const failedApproaches = rawFailures?.map((f) => ({ description: clean(f.description), reason: f.reason && clean(f.reason) }));
+      const failures: FailedApproach[] = (failedApproaches ?? []).map((f) => ({ ...f, at }));
+      const branch = await services.git().currentBranch();
+
+      if (!id) {
+        if (!title) return error('A new thread needs a title.');
+        const created = addNotes(
+          createThread({ title, author: me, branch, files: paths, narrative: notes ?? '' }),
+          { failedApproaches: failures, status },
+          { person: me },
+        );
+        await store.save(created, `thread ${created.id}: started by agent`);
+        await store.appendAudit(me, { action: 'thread.created', threadId: created.id, detail: created.title });
+        return text(`Started thread ${created.id} "${created.title}". Teammates see it after the next sync.`);
+      }
+
+      const found = await findThread(services, id);
+      if ('error' in found) return error(found.error);
+      const thread = found.thread;
+      if (thread.status === 'expired') return error(`Thread ${thread.id} has expired and can't be written to.`);
+      if (thread.status === 'closed') return error(`Thread ${thread.id} is closed. Ask the user whether to resume it before adding to it.`);
+      const updated = addNotes(thread, { narrative: notes, files: paths, failedApproaches: failures, status }, { person: me, now: new Date(at) });
+      if (updated === thread) return text(`Nothing new to add to thread ${thread.id}.`);
+      await store.save(updated, `thread ${updated.id}: notes from agent`);
+      return text(`Added to thread ${updated.id} "${updated.title}". Teammates see it after the next sync.`);
+    },
+  );
+
   return server;
 }
+
+/** Transcripts are returned into an agent's context, so cap what one call can add. */
+const MAX_TRANSCRIPT_CHARS = 60_000;
 
 function summaryLine(t: Thread, now: Date): string {
   const status = isLive(t, now) ? 'in progress' : t.status;

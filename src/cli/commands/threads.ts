@@ -24,7 +24,7 @@ export const threadsCommand = defineCommand({
 
     const store = await services.store();
     const { threads, invalid } = await store.list({
-      status: status?.data ?? (options.all ? undefined : ['active', 'stuck']),
+      status: status?.data ?? (options.all ? undefined : ['active', 'stuck', 'stale']),
       author: options.author,
     });
     const shown = threads.slice(0, limit);

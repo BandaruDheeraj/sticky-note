@@ -1,4 +1,5 @@
 import { CONFIG_RELATIVE_PATH } from '../../core/config.js';
+import type { ThreadStatus } from '../../core/thread.js';
 import { defineCommand } from '../command.js';
 
 export const statusCommand = defineCommand({
@@ -14,7 +15,7 @@ export const statusCommand = defineCommand({
       services.store(),
     ]);
     const [storeStatus, { threads, invalid }] = await Promise.all([store.status(), store.list()]);
-    const counts = { active: 0, stuck: 0, closed: 0 };
+    const counts: Record<ThreadStatus, number> = { active: 0, stuck: 0, stale: 0, closed: 0, expired: 0 };
     for (const t of threads) counts[t.status]++;
 
     out.json({ ok: true, repoRoot, configured: exists, config, identity, branch, store: storeStatus, counts, invalid: invalid.length });

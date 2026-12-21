@@ -28,6 +28,12 @@ export interface StoreStatus {
   behind: number | null;
 }
 
+/** One captured session transcript: the raw agent JSONL for a session that worked on a thread. */
+export interface TranscriptRef {
+  threadId: string;
+  sessionId: string;
+}
+
 export interface InvalidRecord {
   file: string;
   error: string;
@@ -52,6 +58,14 @@ export interface ThreadStore {
   listAudit(): Promise<AuditLog[]>;
   /** Append one entry to `actor`'s audit log. */
   appendAudit(actor: Person, entry: Omit<AuditEntry, 'at'> & { at?: string }, message?: string): Promise<void>;
+  /** Store a session's transcript (raw text). Replaces any earlier copy for the same session. */
+  saveTranscript(threadId: string, sessionId: string, content: string, message?: string): Promise<void>;
+  listTranscripts(threadId?: string): Promise<TranscriptRef[]>;
+  readTranscript(ref: TranscriptRef): Promise<string>;
+  /** Delete every transcript of a thread. Only for retention (gc), never for ordinary edits. */
+  removeTranscripts(threadId: string, message?: string): Promise<void>;
+  /** Delete all threads and transcripts, and the audit trail unless `keepAudit`. Destructive; the caller must confirm. */
+  wipe(opts: { keepAudit: boolean }, message?: string): Promise<void>;
   sync(): Promise<SyncResult>;
   status(): Promise<StoreStatus>;
 }

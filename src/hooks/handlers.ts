@@ -1,3 +1,5 @@
+import type { Config } from '../core/config.js';
+import { redactSecrets } from '../core/redact.js';
 import { SessionState, type SessionStore } from '../core/session.js';
 import type { ThreadStore } from '../core/store/thread-store.js';
 import type { ActiveClaim } from '../core/claim.js';
@@ -35,6 +37,9 @@ export interface HookDeps {
   myCommitsSince(base: string): Promise<string[]>;
   /** Recent commits that changed `file`. */
   fileCommits(file: string): Promise<string[]>;
+  /** Read a file the agent wrote (e.g. its transcript); null if it can't be read. */
+  readFile(file: string): Promise<string | null>;
+  config: Config;
   now(): Date;
   log(message: string): Promise<void>;
 }
@@ -54,6 +59,12 @@ export interface HookDeps {
  *  - session-end:   flush, mark the session ended, forget it, and sync
  */
 export async function handleHookEvent(event: HookEvent, deps: HookDeps): Promise<HookResult> {
+  const result = await dispatch(event, deps);
+  if (!result.context) return result;
+  return { ...result, context: capToBudget(result.context, deps.config.injectTokenBudget) };
+}
+
+async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
   switch (event.kind) {
     case 'session-start': {
       deps.syncInBackground();
@@ -76,12 +87,12 @@ export async function handleHookEvent(event: HookEvent, deps: HookDeps): Promise
         })
           .filter((r) => r.score >= SESSION_START_MIN_SCORE)
           .slice(0, SESSION_START_LIMIT);
+        const context = [conventionsBlock(deps.config.conventions), renderContext('Team activity in this repo:', selected, deps.now())]
+          .filter(Boolean)
+          .join('\n\n');
         return {
           next: markSurfaced(state, selected),
-          result: {
-            context: renderContext('Team activity in this repo:', selected, deps.now()),
-            notice: summarize(selected, deps.now()),
-          },
+          result: { context: context || undefined, notice: summarize(selected, deps.now()) },
         };
       });
     }
@@ -221,6 +232,7 @@ export async function handleHookEvent(event: HookEvent, deps: HookDeps): Promise
         const state = await flush(cur, deps);
         const thread = state.threadId ? await deps.store.get(state.threadId) : null;
         if (thread) {
+          await captureTranscript(thread, state.sessionId, event.transcriptPath, deps);
           const ended = endSession(thread, state.sessionId, deps.now());
           if (ended !== thread) await deps.store.save(ended, `thread ${thread.id}: session ended`);
         }
@@ -239,12 +251,12 @@ async function flush(state: SessionState, deps: HookDeps): Promise<SessionState>
 
   if (!state.threadId && state.pendingThread) {
     const thread = createThread({
-      title: state.pendingThread.title,
+      title: clean(state.pendingThread.title, deps),
       author: deps.identity,
       branch: state.pendingThread.branch,
       files: state.pendingFiles,
       // Keeps the whole request searchable and visible to teammates when the title shortened it.
-      narrative: state.pendingThread.prompt ? `Asked: ${state.pendingThread.prompt}` : undefined,
+      narrative: state.pendingThread.prompt ? `Asked: ${clean(state.pendingThread.prompt, deps)}` : undefined,
       session: { id: state.sessionId, agent: state.agent, startedAt: state.startedAt, lastActiveAt: now.toISOString() },
       now: new Date(state.pendingThread.createdAt),
     });
@@ -260,6 +272,39 @@ async function flush(state: SessionState, deps: HookDeps): Promise<SessionState>
     if (updated !== thread) await deps.store.save(updated, `thread ${thread.id}: ${state.pendingFiles.length} file(s) touched`);
   }
   return { ...state, pendingFiles: [], updatedAt: now.toISOString() };
+}
+
+/** Save a session's transcript on its thread, redacted if configured. Skipped when capture is off or the file is unreadable. */
+async function captureTranscript(thread: Thread, sessionId: string, transcriptPath: string | undefined, deps: HookDeps): Promise<void> {
+  if (!deps.config.captureTranscripts || !transcriptPath || thread.status === 'expired') return;
+  const raw = await deps.readFile(transcriptPath);
+  if (raw === null) return;
+  // A bad id or a failed write must not stop the session from ending and syncing.
+  try {
+    await deps.store.saveTranscript(thread.id, sessionId, clean(raw, deps), `transcript ${thread.id}: session ${sessionId}`);
+  } catch (err) {
+    await deps.log(`transcript not saved: ${(err as Error).message}`);
+  }
+}
+
+/** Scrub secrets from text that gets stored as a note, when redaction is on. */
+function clean(text: string, deps: HookDeps): string {
+  return deps.config.redactTranscripts ? redactSecrets(text) : text;
+}
+
+/** Team conventions as a context block, or '' when none are configured. */
+function conventionsBlock(conventions: string[]): string {
+  if (conventions.length === 0) return '';
+  return ['[sticky-note] Team conventions:', ...conventions.map((c) => `- ${c}`)].join('\n');
+}
+
+/** Cut injected context to the token budget (about 4 characters per token), at a line boundary. */
+export function capToBudget(text: string, budgetTokens: number): string {
+  const max = budgetTokens * 4;
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const end = cut.lastIndexOf('\n') > 0 ? cut.lastIndexOf('\n') : max;
+  return `${text.slice(0, end)}\n[sticky-note] …more omitted to fit the token budget; use \`sticky-note show <id>\` for details.`;
 }
 
 /** Earlier threads on files touched for the first time this session, not yet shown. */
@@ -304,7 +349,8 @@ async function tryResume(state: SessionState, deps: HookDeps): Promise<{ state: 
   const resumeId = await deps.consumeResumeIntent();
   if (!resumeId) return null;
   const thread = await deps.store.get(resumeId).catch(() => null);
-  if (!thread) return null; // thread no longer exists; the intent is already consumed, so just carry on normally
+  // Thread no longer exists or has expired; the intent is already consumed, so just carry on normally.
+  if (!thread || thread.status === 'expired') return null;
   if (state.threadId === thread.id) return null; // already resumed this one; nothing to do
 
   if (state.threadId) {

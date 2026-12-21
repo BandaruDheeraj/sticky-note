@@ -75,7 +75,16 @@ describe('commands', () => {
 
     expect((await run(['init'], cwd)).code).toBe(0);
     const config = JSON.parse(await readFile(path.join(dir, '.sticky-note', 'config.json'), 'utf8'));
-    expect(config).toEqual({ version: 1, dataBranch: 'sticky-note/context', remote: 'origin' });
+    expect(config).toEqual({
+      version: 1,
+      dataBranch: 'sticky-note/context',
+      remote: 'origin',
+      captureTranscripts: true,
+      redactTranscripts: true,
+      staleDays: 14,
+      conventions: [],
+      injectTokenBudget: 1000,
+    });
     expect(await git.currentBranch()).toBe('main');
 
     const created = (await run(['new', 'Fix', 'login', 'loop', '-t', 'bugfix', '-f', 'src/a.ts', '-f', 'src/b.ts', '--json'], cwd)).json();

@@ -10,9 +10,16 @@ export const auditCommand = defineCommand({
   options: {
     author: { type: 'string', valueName: '<name|email>', description: 'Only this person' },
     thread: { type: 'string', valueName: '<id>', description: 'Only this thread (id or prefix)' },
+    file: { type: 'string', valueName: '<path>', description: 'Only claims on this file' },
+    since: { type: 'string', valueName: '<date>', description: 'Only entries at or after this date (e.g. 2026-12-01)' },
     limit: { type: 'string', short: 'n', valueName: '<n>', description: 'Show at most n entries (default 50)' },
   },
-  examples: ['sticky-note audit', 'sticky-note audit --author alice@example.com', 'sticky-note audit --thread m2abc1'],
+  examples: [
+    'sticky-note audit',
+    'sticky-note audit --author alice@example.com',
+    'sticky-note audit --thread m2abc1',
+    'sticky-note audit --file src/auth.ts --since 2026-12-01',
+  ],
 
   async run({ out, services }, { options }) {
     const limit = options.limit === undefined ? 50 : Number(options.limit);
@@ -25,6 +32,12 @@ export const auditCommand = defineCommand({
       records = records.filter((r) => r.actor.name.toLowerCase() === needle || r.actor.email?.toLowerCase() === needle);
     }
     if (options.thread) records = records.filter((r) => r.threadId === options.thread || r.threadId?.startsWith(options.thread!));
+    if (options.file) records = records.filter((r) => r.file?.split(', ').includes(options.file!));
+    if (options.since) {
+      const since = Date.parse(options.since);
+      if (Number.isNaN(since)) throw new UsageError(`Invalid --since "${options.since}"`, 'Use a date such as 2026-12-01.');
+      records = records.filter((r) => Date.parse(r.at) >= since);
+    }
     records.sort((a, b) => b.at.localeCompare(a.at));
     const shown = records.slice(0, limit);
 

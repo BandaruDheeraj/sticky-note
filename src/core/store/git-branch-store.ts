@@ -17,13 +17,18 @@ import {
   type SyncResult,
   type ThreadFilter,
   type ThreadStore,
+  type TranscriptRef,
 } from './thread-store.js';
 
 const THREADS_DIR = 'threads';
 const CLAIMS_DIR = 'claims';
 const AUDIT_DIR = 'audit';
+/** transcripts/<thread-id>/<session-id>.jsonl: raw agent transcripts, one file per session. */
+const TRANSCRIPTS_DIR = 'transcripts';
 /** Directories of records sticky-note owns on the data branch, and how to merge each kind. */
-const RECORD_DIRS = [THREADS_DIR, CLAIMS_DIR, AUDIT_DIR];
+const RECORD_DIRS = [THREADS_DIR, CLAIMS_DIR, AUDIT_DIR, TRANSCRIPTS_DIR];
+/** Ids become path segments, so they must not be able to escape their directory. */
+const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MAX_PUSH_ATTEMPTS = 3;
 /** Per fetch/push, so a stalled sync dies before the lock's 60s stale takeover lets another start. */
 const NETWORK_TIMEOUT_MS = 20_000;
@@ -91,6 +96,7 @@ export class GitBranchStore implements ThreadStore {
 
   async save(thread: Thread, message?: string): Promise<void> {
     const valid = Thread.parse(thread);
+    assertSafeSegment(valid.id, 'thread id');
     await this.writeRecord(path.posix.join(THREADS_DIR, `${valid.id}.json`), valid, message ?? `thread ${valid.id}: ${valid.status}`);
   }
 
@@ -137,14 +143,23 @@ export class GitBranchStore implements ThreadStore {
   }
 
   private async writeRecord(rel: string, data: unknown, message: string): Promise<void> {
+    await this.writeFile(rel, `${JSON.stringify(data, null, 2)}\n`, message);
+  }
+
+  /** Write a file into the data worktree and commit it. Caller must hold the write lock. */
+  private async writeRecordLocked(wt: Git, rel: string, data: unknown, message: string): Promise<void> {
+    await this.writeFileLocked(wt, rel, `${JSON.stringify(data, null, 2)}\n`, message);
+  }
+
+  private async writeFile(rel: string, content: string, message: string): Promise<void> {
     await this.withWriteLock(async () => {
       const worktree = await this.ensureWorktree();
-      await this.writeRecordLocked(this.repo.at(worktree), rel, data, message);
+      await this.writeFileLocked(this.repo.at(worktree), rel, content, message);
     });
   }
 
-  /** Atomically write one JSON record into the data worktree and commit it. Caller must hold the write lock. */
-  private async writeRecordLocked(wt: Git, rel: string, data: unknown, message: string): Promise<void> {
+  /** Atomically write one file into the data worktree and commit it. Caller must hold the write lock. */
+  private async writeFileLocked(wt: Git, rel: string, content: string, message: string): Promise<void> {
     await this.recover(wt);
 
     const abs = path.join(wt.cwd, rel);
@@ -154,11 +169,69 @@ export class GitBranchStore implements ThreadStore {
     const { tmp } = await this.resolvePaths();
     await mkdir(tmp, { recursive: true });
     const tmpFile = path.join(tmp, `${path.basename(rel)}.${process.pid}.tmp`);
-    await writeFile(tmpFile, `${JSON.stringify(data, null, 2)}\n`);
+    await writeFile(tmpFile, content);
     await rename(tmpFile, abs);
 
     // Also picks up anything an interrupted earlier write left uncommitted.
     await this.commitPending(wt, message);
+  }
+
+  async saveTranscript(threadId: string, sessionId: string, content: string, message?: string): Promise<void> {
+    assertSafeSegment(threadId, 'thread id');
+    assertSafeSegment(sessionId, 'session id');
+    const rel = path.posix.join(TRANSCRIPTS_DIR, threadId, `${sessionId}.jsonl`);
+    await this.writeFile(rel, content, message ?? `transcript ${threadId}: session ${sessionId}`);
+  }
+
+  async listTranscripts(threadId?: string): Promise<TranscriptRef[]> {
+    const root = path.join(await this.readyWorktree(), TRANSCRIPTS_DIR);
+    const threadDirs = threadId ? [threadId] : await readdir(root).catch(() => [] as string[]);
+    const refs: TranscriptRef[] = [];
+    for (const dir of threadDirs) {
+      if (!SAFE_SEGMENT.test(dir)) continue;
+      const files = await readdir(path.join(root, dir)).catch(() => [] as string[]);
+      for (const f of files) {
+        if (f.endsWith('.jsonl')) refs.push({ threadId: dir, sessionId: f.slice(0, -'.jsonl'.length) });
+      }
+    }
+    return refs.sort((a, b) => `${a.threadId}/${a.sessionId}`.localeCompare(`${b.threadId}/${b.sessionId}`));
+  }
+
+  async readTranscript(ref: TranscriptRef): Promise<string> {
+    assertSafeSegment(ref.threadId, 'thread id');
+    assertSafeSegment(ref.sessionId, 'session id');
+    return readFile(path.join(await this.readyWorktree(), TRANSCRIPTS_DIR, ref.threadId, `${ref.sessionId}.jsonl`), 'utf8');
+  }
+
+  async removeTranscripts(threadId: string, message?: string): Promise<void> {
+    assertSafeSegment(threadId, 'thread id');
+    await this.withWriteLock(async () => {
+      const wt = this.repo.at(await this.ensureWorktree());
+      await this.recover(wt);
+      const rel = path.posix.join(TRANSCRIPTS_DIR, threadId);
+      await rm(path.join(wt.cwd, rel), { recursive: true, force: true });
+      await this.commitRemoval(wt, [rel], message ?? `transcripts: removed for thread ${threadId}`);
+    });
+  }
+
+  async wipe(opts: { keepAudit: boolean }, message?: string): Promise<void> {
+    await this.withWriteLock(async () => {
+      const wt = this.repo.at(await this.ensureWorktree());
+      await this.recover(wt);
+      const dirs = [THREADS_DIR, TRANSCRIPTS_DIR, ...(opts.keepAudit ? [] : [AUDIT_DIR])];
+      for (const dir of dirs) await rm(path.join(wt.cwd, dir), { recursive: true, force: true });
+      await this.commitRemoval(wt, dirs, message ?? 'sticky-note: reset data');
+    });
+  }
+
+  /**
+   * Commit deletions made on purpose. Unlike ordinary edits, these are not
+   * restored by commitPending, which treats missing records as damage.
+   */
+  private async commitRemoval(wt: Git, paths: string[], message: string): Promise<void> {
+    await wt.tryRun(['rm', '-r', '--quiet', '--ignore-unmatch', '--', ...paths]);
+    if ((await wt.tryRun(['diff', '--cached', '--quiet'])) !== null) return;
+    await wt.run(['commit', '--quiet', '--no-verify', '-m', message], { config: await this.commitConfig() });
   }
 
   async sync(): Promise<SyncResult> {
@@ -316,8 +389,7 @@ export class GitBranchStore implements ThreadStore {
         // Stage 2 is our version, stage 3 theirs; one is missing if a side deleted the file.
         const versions = (await Promise.all([2, 3].map((stage) => wt.tryRun(['show', `:${stage}:${file}`]))))
           .filter((v): v is string => v !== null);
-        const merged = mergeRecord(file, versions);
-        await writeFile(path.join(wt.cwd, file), `${JSON.stringify(merged, null, 2)}\n`);
+        await writeFile(path.join(wt.cwd, file), mergeRecord(file, versions));
         await wt.run(['add', '--', file]);
       }
       await wt.run(['commit', '--quiet', '--no-verify', '-m', `merge ${conflicted.length} concurrently edited record(s)`], { config });
@@ -373,19 +445,34 @@ export class GitBranchStore implements ThreadStore {
   }
 }
 
-/** Field-level merge for a conflicted record, chosen by its directory. Anything else is not ours to merge. */
-function mergeRecord(file: string, versions: string[]): unknown {
-  const [dir, name, ...rest] = file.split('/');
+/** Merged file content for a conflicted record, chosen by its directory. Anything else is not ours to merge. */
+function mergeRecord(file: string, versions: string[]): string {
+  const parts = file.split('/');
+  // One transcript per session, written once on the machine that ran it, so a conflict means the same
+  // session was saved twice. Keep the more complete copy.
+  if (parts[0] === TRANSCRIPTS_DIR && parts.length === 3 && parts[2]!.endsWith('.jsonl')) {
+    return versions.reduce((a, b) => (b.length > a.length ? b : a));
+  }
+  const [dir, name, ...rest] = parts;
   if (rest.length || !name?.endsWith('.json')) throw new SyncConflictError(`unexpected conflict in ${file}`);
   const parsed = versions.map((v) => JSON.parse(v) as unknown);
+  let merged: unknown;
   switch (dir) {
     case THREADS_DIR:
-      return parsed.map((v) => Thread.parse(v)).reduce(mergeThreads);
+      merged = parsed.map((v) => Thread.parse(v)).reduce(mergeThreads);
+      break;
     case CLAIMS_DIR:
-      return parsed.map((v) => ClaimSet.parse(v)).reduce(mergeClaimSets);
+      merged = parsed.map((v) => ClaimSet.parse(v)).reduce(mergeClaimSets);
+      break;
     case AUDIT_DIR:
-      return parsed.map((v) => AuditLog.parse(v)).reduce(mergeAuditLogs);
+      merged = parsed.map((v) => AuditLog.parse(v)).reduce(mergeAuditLogs);
+      break;
     default:
       throw new SyncConflictError(`unexpected conflict in ${file}`);
   }
+  return `${JSON.stringify(merged, null, 2)}\n`;
+}
+
+function assertSafeSegment(value: string, what: string): void {
+  if (!SAFE_SEGMENT.test(value)) throw new Error(`Invalid ${what} "${value}"`);
 }

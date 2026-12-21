@@ -1,5 +1,5 @@
 import { claimsByOthers, type ActiveClaim, type ClaimSet } from '../core/claim.js';
-import type { Person, Thread } from '../core/thread.js';
+import { isOpen, type Person, type Thread } from '../core/thread.js';
 import { findOverlaps, type RankedThread } from './relevance.js';
 
 /**
@@ -42,11 +42,11 @@ export function fileHistory(
   const commits = new Set(fileCommits);
   const found: RankedThread[] = [];
   for (const thread of threads) {
-    if (opts.exclude?.(thread)) continue;
+    if (thread.status === 'expired' || opts.exclude?.(thread)) continue;
     const commit = thread.commits.find((c) => commits.has(c));
     if (!thread.files.includes(file) && !commit) continue;
     const reasons = [commit ? `changed ${file} (commit ${commit.slice(0, 7)})` : `touched ${file}`];
-    if (thread.status === 'closed') reasons.push('closed');
+    if (!isOpen(thread)) reasons.push(thread.status);
     found.push({ thread, score: 0, reasons, matchedFiles: [file] });
   }
   return found.sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt));
@@ -62,6 +62,7 @@ export function searchThreads(threads: Thread[], query: string): RankedThread[] 
   const results: RankedThread[] = [];
 
   for (const thread of threads) {
+    if (thread.status === 'expired') continue;
     const fields: [string, string, number][] = [
       ['title', thread.title, 3],
       ['notes', thread.narrative, 1],

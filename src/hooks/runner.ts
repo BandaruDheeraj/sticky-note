@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { Services } from '../cli/context.js';
 import { syncInBackground } from '../core/background-sync.js';
 import type { AgentAdapter, HookEvent } from './events.js';
@@ -26,12 +27,13 @@ export async function runHook(adapter: AgentAdapter, rawInput: string): Promise<
     const log = await services.log();
     // A "start" with no matching "ok"/"FAILED" means the agent killed the hook (e.g. timeout).
     await log.write(`${adapter.name} ${event.kind} session=${event.sessionId} start`);
-    const [store, sessions, identity, repoRoot, resumeIntent] = await Promise.all([
+    const [store, sessions, identity, repoRoot, resumeIntent, { config }] = await Promise.all([
       services.store(),
       services.sessions(),
       services.identity(),
       services.repoRoot(),
       services.resumeIntent(),
+      services.config(),
     ]);
     const result = await handleHookEvent(event, {
       store,
@@ -51,6 +53,8 @@ export async function runHook(adapter: AgentAdapter, rawInput: string): Promise<
         const out = await services!.git().tryRun(['log', '--format=%H', '-n', '50', '--', file]);
         return out ? out.split('\n') : [];
       },
+      readFile: (file) => readFile(file, 'utf8').catch(() => null),
+      config,
       now: () => new Date(),
       log: (m) => log.write(`${adapter.name} ${event!.kind}: ${m}`),
     });

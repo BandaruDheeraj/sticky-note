@@ -14,7 +14,7 @@ export type HookEvent =
   | (BaseEvent & { kind: 'tool-before'; toolName: string; toolInput: Record<string, unknown> })
   | (BaseEvent & { kind: 'tool-used'; toolName: string; toolInput: Record<string, unknown> })
   | (BaseEvent & { kind: 'turn-end' })
-  | (BaseEvent & { kind: 'session-end'; reason: string });
+  | (BaseEvent & { kind: 'session-end'; reason: string; transcriptPath?: string });
 
 export type HookEventKind = HookEvent['kind'];
 

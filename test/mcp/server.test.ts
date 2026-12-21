@@ -42,11 +42,14 @@ describe('MCP server', () => {
       'close_thread',
       'get_audit_trail',
       'get_file_context',
+      'get_full_transcript',
+      'get_line_attribution',
       'get_presence',
       'get_stuck_threads',
       'get_thread',
       'list_threads',
       'search_threads',
+      'write_thread',
     ]);
     expect(client.getInstructions()).toMatch(/Call check_overlaps before editing files/);
   });

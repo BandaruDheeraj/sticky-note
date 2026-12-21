@@ -14,6 +14,7 @@ const Payload = z
     prompt: z.string().optional(),
     tool_name: z.string().optional(),
     tool_input: z.record(z.unknown()).optional(),
+    transcript_path: z.string().optional(),
   })
   .passthrough();
 
@@ -46,7 +47,7 @@ export const claudeCodeAdapter: AgentAdapter = {
       case 'Stop':
         return { ...base, kind: 'turn-end' };
       case 'SessionEnd':
-        return { ...base, kind: 'session-end', reason: p.reason ?? 'other' };
+        return { ...base, kind: 'session-end', reason: p.reason ?? 'other', transcriptPath: p.transcript_path };
       default:
         return null;
     }

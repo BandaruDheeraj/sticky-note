@@ -1,3 +1,4 @@
+import { redactSecrets } from '../../core/redact.js';
 import { createThread, WorkType } from '../../core/thread.js';
 import { defineCommand } from '../command.js';
 import { UsageError } from '../errors.js';
@@ -24,7 +25,7 @@ export const newCommand = defineCommand({
       branch,
       workType: workType.data,
       files: options.file,
-      narrative: options.message,
+      narrative: options.message && (await services.config()).config.redactTranscripts ? redactSecrets(options.message) : options.message,
     });
     await store.save(thread, `thread ${thread.id}: created`);
     await store.appendAudit(author, { action: 'thread.created', threadId: thread.id, detail: thread.title });

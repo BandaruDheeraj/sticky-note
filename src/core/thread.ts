@@ -1,7 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
-export const ThreadStatus = z.enum(['active', 'stuck', 'closed']);
+/**
+ * active/stuck are open. stale is open but untouched for a while (set by gc; resuming reopens it).
+ * closed is done. expired is a tombstone kept after a closed thread ages out: no content, only identity.
+ */
+export const DAY_MS = 86_400_000;
+
+export const ThreadStatus = z.enum(['active', 'stuck', 'stale', 'closed', 'expired']);
 export type ThreadStatus = z.infer<typeof ThreadStatus>;
 
 export const WorkType = z.enum(['feature', 'bugfix', 'refactor', 'docs', 'test', 'chore', 'investigation', 'other']);
@@ -95,6 +101,7 @@ export function createThread(input: NewThreadInput): Thread {
 
 /** Record work done in a session: touched files and who did it. Returns the same object if nothing changed. */
 export function recordActivity(thread: Thread, activity: { files: string[]; person: Person; now?: Date }): Thread {
+  if (thread.status === 'expired') return thread; // a tombstone takes no more work
   const files = dedupe([...thread.files, ...activity.files]);
   const isNewContributor = !thread.contributors.some((p) => samePerson(p, activity.person));
   if (files.length === thread.files.length && !isNewContributor) return thread;
@@ -118,9 +125,10 @@ export function resumeThread(
 ): Thread {
   const iso = now.toISOString();
   const wasClosed = thread.status === 'closed';
+  const reopen = wasClosed || thread.status === 'stale';
   return {
     ...thread,
-    status: wasClosed ? 'active' : thread.status,
+    status: reopen ? 'active' : thread.status,
     closedAt: wasClosed ? null : thread.closedAt,
     sessions: [...thread.sessions, { id: session.id, agent: session.agent, startedAt: session.startedAt, endedAt: null, lastActiveAt: iso }],
     updatedAt: iso,
@@ -139,6 +147,7 @@ export function endSession(thread: Thread, sessionId: string, now = new Date()):
 
 /** Mark a session active now and attach any new commits. Returns the same object if nothing changed. */
 export function heartbeat(thread: Thread, sessionId: string, opts: { commits?: string[]; now?: Date } = {}): Thread {
+  if (thread.status === 'expired') return thread;
   const iso = (opts.now ?? new Date()).toISOString();
   const commits = dedupe([...thread.commits, ...(opts.commits ?? [])]);
   const hasSession = thread.sessions.some((s) => s.id === sessionId && s.endedAt === null);
@@ -160,6 +169,74 @@ export function titleFromText(text: string, maxLength = 80): string {
 
 export function samePerson(a: Person, b: Person): boolean {
   return a.email && b.email ? a.email.toLowerCase() === b.email.toLowerCase() : a.name === b.name;
+}
+
+/** Active or stuck: someone may still be working on it. */
+export function isOpen(thread: Thread): boolean {
+  return thread.status === 'active' || thread.status === 'stuck';
+}
+
+/** The latest sign of life on a thread: its own update or any session's heartbeat or end, in ms. */
+export function lastActivityAt(thread: Thread): number {
+  const times = [Date.parse(thread.updatedAt), ...thread.sessions.flatMap((s) => [s.lastActiveAt, s.endedAt]).map((t) => (t ? Date.parse(t) : 0))];
+  return Math.max(...times);
+}
+
+/**
+ * Active threads idle past `staleDays` become stale. Stuck ones stay stuck: they're blocked and need a
+ * teammate, so they must keep showing in the "needs help" views. Returns the same object if nothing changed.
+ */
+export function markStale(thread: Thread, staleDays: number, now = new Date()): Thread {
+  if (thread.status !== 'active' || now.getTime() - lastActivityAt(thread) < staleDays * DAY_MS) return thread;
+  return { ...thread, status: 'stale' };
+}
+
+/**
+ * Tombstone a closed thread that has aged out: keep who and when, drop the content.
+ * Other people's references to the id still resolve, and no work is left to surface.
+ */
+export function expireThread(thread: Thread, now = new Date()): Thread {
+  const iso = now.toISOString();
+  return {
+    ...thread,
+    title: '(expired)',
+    status: 'expired',
+    branch: null,
+    files: [],
+    narrative: '',
+    failedApproaches: [],
+    sessions: [],
+    commits: [],
+    contributors: [thread.author],
+    updatedAt: iso,
+  };
+}
+
+/** Add notes, files, and failed approaches an agent reports. Returns the same object if nothing changed. */
+export function addNotes(
+  thread: Thread,
+  notes: { narrative?: string; files?: string[]; failedApproaches?: FailedApproach[]; status?: 'active' | 'stuck' },
+  opts: { person: Person; now?: Date },
+): Thread {
+  const iso = (opts.now ?? new Date()).toISOString();
+  const narrative = notes.narrative?.trim() ? [thread.narrative, notes.narrative.trim()].filter(Boolean).join('\n\n') : thread.narrative;
+  const files = dedupe([...thread.files, ...(notes.files ?? [])]);
+  const failedApproaches = [...thread.failedApproaches, ...(notes.failedApproaches ?? [])];
+  const status = notes.status ?? thread.status;
+  const isNewContributor = !thread.contributors.some((p) => samePerson(p, opts.person));
+  const changed =
+    narrative !== thread.narrative || files.length !== thread.files.length || failedApproaches.length !== thread.failedApproaches.length ||
+    status !== thread.status || isNewContributor;
+  if (!changed) return thread;
+  return {
+    ...thread,
+    narrative,
+    files,
+    failedApproaches,
+    status,
+    contributors: isNewContributor ? [...thread.contributors, opts.person] : thread.contributors,
+    updatedAt: iso,
+  };
 }
 
 export function closeThread(thread: Thread, opts: { summary?: string; now?: Date } = {}): Thread {
