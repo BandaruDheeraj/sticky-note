@@ -86,7 +86,7 @@ describe('e2e 2: capture via Claude Code hooks', () => {
 
     step('init installed all six Claude Code hooks');
     const settings = JSON.parse(await readFile(path.join(alice.dir, '.claude', 'settings.json'), 'utf8'));
-    expect(Object.keys(settings.hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionEnd']);
+    expect(Object.keys(settings.hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SessionEnd']);
 
     step('session start + first prompt: no thread is committed yet');
     await alice.hook('s1', { hook_event_name: 'SessionStart', source: 'startup' });

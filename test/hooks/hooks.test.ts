@@ -29,6 +29,15 @@ describe('claudeCodeAdapter', () => {
     expect(claudeCodeAdapter.parse({ ...base, hook_event_name: 'Notification' })).toBeNull();
   });
 
+  it('maps failed tool calls, flagging user interrupts', () => {
+    const failed = { ...base, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'npm test' } };
+    expect(claudeCodeAdapter.parse({ ...failed, error: 'Exit code 1' })).toMatchObject({
+      kind: 'tool-failed', toolName: 'Bash', toolInput: { command: 'npm test' }, error: 'Exit code 1', interrupted: false,
+    });
+    expect(claudeCodeAdapter.parse({ ...failed, error: 'stopped', is_interrupt: true })).toMatchObject({ interrupted: true });
+    expect(claudeCodeAdapter.parse({ ...failed, error: { code: 1 } })).toMatchObject({ error: '{"code":1}' });
+  });
+
   it('renders additionalContext only for events that support it', () => {
     const start = claudeCodeAdapter.parse({ ...base, hook_event_name: 'SessionStart', source: 'startup' })!;
     expect(JSON.parse(claudeCodeAdapter.render(start, { context: 'hello' }))).toEqual({

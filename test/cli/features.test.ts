@@ -180,6 +180,58 @@ describe('transcripts captured through the hook path', () => {
   });
 });
 
+describe('stuck detection through the hook path', () => {
+  const failure = {
+    hook_event_name: 'PostToolUseFailure',
+    tool_name: 'Bash',
+    tool_input: { command: 'npm test -- parser' },
+    error: 'Exit code 1\nFAIL parser.test.ts',
+  };
+
+  async function hookFor(dir: string, sessionId: string) {
+    return (payload: object) =>
+      runCli(['run-hook', 'claude-code'], {
+        cwd: dir,
+        stdin: JSON.stringify({ session_id: sessionId, cwd: dir, transcript_path: '/dev/null', ...payload }),
+      });
+  }
+
+  it('marks the thread stuck after the same command fails three times, and records the failed approach', async () => {
+    const { dir, store } = await setup();
+    const hook = await hookFor(dir, 'sess-stuck');
+
+    await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Make the parser tests pass' });
+    await hook(failure);
+    await hook(failure);
+    expect((await hook(failure)).out).toContain('marked this thread stuck');
+    await hook({ hook_event_name: 'Stop' });
+
+    const [only] = (await store.list()).threads;
+    expect(only).toMatchObject({
+      title: 'Make the parser tests pass',
+      status: 'stuck',
+      failedApproaches: [{ description: 'Bash: npm test -- parser', reason: 'Exit code 1 FAIL parser.test.ts' }],
+    });
+
+    // New work from the session clears the stuck status it set.
+    await hook({ hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: 'src/parser.ts' } });
+    await hook({ hook_event_name: 'Stop' });
+    expect((await store.get(only!.id))?.status).toBe('active');
+  });
+
+  it('does not mark stuck on a single failure', async () => {
+    const { dir, store } = await setup();
+    const hook = await hookFor(dir, 'sess-once');
+
+    await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Fix the flaky parser test' });
+    await hook(failure);
+    await hook({ hook_event_name: 'Stop' });
+
+    const [only] = (await store.list()).threads;
+    expect(only).toMatchObject({ status: 'active', failedApproaches: [{ description: 'Bash: npm test -- parser' }] });
+  });
+});
+
 describe('migrate-v3 command', () => {
   /** Create a branch with the given files (paths may be nested) using plumbing, so no checkout is needed. */
   async function makeBranch(git: Git, branch: string, files: Record<string, string>): Promise<void> {

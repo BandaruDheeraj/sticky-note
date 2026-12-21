@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { withLock } from './lock.js';
+import { FailedApproach } from './thread.js';
 
 /**
  * Machine-local state for one live agent session. Hooks fire as separate
@@ -41,6 +42,17 @@ export const SessionState = z.object({
   baseHead: z.string().nullable().default(null),
   /** Last background sync started by this session. */
   lastSyncAt: z.string().datetime().nullable().default(null),
+  /** Failure tracking for stuck detection and failed-approach capture (rules in src/hooks/failures.ts). */
+  /** Consecutive failures per command since the last edit (keys are normalized commands; bounded). */
+  failureCounts: z.record(z.number()).default({}),
+  /** Failed approaches recorded this session, counted toward the per-session cap. */
+  failuresRecorded: z.number().int().nonnegative().default(0),
+  /** Failed approaches not yet written to the thread; written at turn end, like pendingFiles. */
+  pendingFailures: z.array(FailedApproach).default([]),
+  /** Status the thread should move to at the next flush, decided by failure detection. */
+  pendingStatus: z.enum(['stuck', 'active']).nullable().default(null),
+  /** This session set its thread to stuck, so new work from it may clear that status (not a teammate's). */
+  stuckMarked: z.boolean().default(false),
 });
 export type SessionState = z.infer<typeof SessionState>;
 
