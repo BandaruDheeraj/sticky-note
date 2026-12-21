@@ -5,7 +5,7 @@ import type { Git } from '../../src/core/git.js';
 import { GitBranchStore } from '../../src/core/store/git-branch-store.js';
 import { createThread, type Thread } from '../../src/core/thread.js';
 import { runCli } from '../helpers/cli.js';
-import { cleanupTmpDirs, makeRepo, tmpDir } from '../helpers/repo.js';
+import { cleanupTmpDirs, makeBareRemote, makeRepo, tmpDir } from '../helpers/repo.js';
 
 afterEach(cleanupTmpDirs);
 
@@ -269,4 +269,29 @@ describe('hardening', () => {
     expect(await store.listTranscripts('v3-expired')).toEqual([]);
   });
 });
+
+  it('reports threads whose unsynced changes were dropped by a teammate\'s expiry', async () => {
+    const remote = await makeBareRemote();
+    const a = await makeRepo({ remote, user: 'Alice' });
+    expect((await runCli(['init', '--skip-hooks', '--skip-mcp'], { cwd: a.dir })).code).toBe(0);
+    const storeA = new GitBranchStore({ repoDir: a.dir, dataBranch: BRANCH, remote: 'origin' });
+    const shared = thread('Shared work');
+    await storeA.save(shared);
+    await storeA.sync();
+
+    const b = await makeRepo({ remote, user: 'Bob' });
+    expect((await runCli(['init', '--skip-hooks', '--skip-mcp'], { cwd: b.dir })).code).toBe(0);
+    const storeB = new GitBranchStore({ repoDir: b.dir, dataBranch: BRANCH, remote: 'origin' });
+    await storeB.sync();
+    // Bob edits the thread without syncing yet.
+    await storeB.save({ ...(await storeB.get(shared.id))!, files: ['src/bob.ts'] });
+
+    // Alice's gc expires it and she syncs first.
+    await storeA.save({ ...(await storeA.get(shared.id))!, status: 'expired', title: '(expired)', files: [], narrative: '' });
+    await storeA.sync();
+
+    const res = await storeB.sync();
+    expect(res.discarded).toEqual([shared.id]);
+    expect((await storeB.get(shared.id))!.status).toBe('expired');
+  });
 });

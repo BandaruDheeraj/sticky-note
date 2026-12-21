@@ -183,7 +183,7 @@ describe('GitBranchStore', () => {
   describe('sync', () => {
     it('skips when there is no remote', async () => {
       const { dir } = await makeRepo();
-      expect(await store(dir).sync()).toEqual({ skipped: 'no-remote', pulled: 0, pushed: 0, merged: 0 });
+      expect(await store(dir).sync()).toEqual({ skipped: 'no-remote', pulled: 0, pushed: 0, merged: 0, discarded: [] });
     });
 
     it("shares threads between teammates through the remote", async () => {

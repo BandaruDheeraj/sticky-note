@@ -7,7 +7,7 @@ import { localStateDir } from '../paths.js';
 import { AuditEntry, AuditLog, appendAuditEntry, mergeAuditLogs } from '../audit.js';
 import { ClaimSet, mergeClaimSets, ownerKey } from '../claim.js';
 import { mergeThreads } from '../thread-merge.js';
-import { Person, Thread } from '../thread.js';
+import { expireThread, Person, Thread } from '../thread.js';
 import {
   AmbiguousIdError,
   matchesFilter,
@@ -236,7 +236,7 @@ export class GitBranchStore implements ThreadStore {
 
   async sync(): Promise<SyncResult> {
     const { dataBranch, remote } = this.opts;
-    if (!(await this.repo.hasRemote(remote))) return { skipped: 'no-remote', pulled: 0, pushed: 0, merged: 0 };
+    if (!(await this.repo.hasRemote(remote))) return { skipped: 'no-remote', pulled: 0, pushed: 0, merged: 0, discarded: [] };
 
     return this.withWriteLock(async () => {
       const wt = this.repo.at(await this.ensureWorktree());
@@ -245,26 +245,50 @@ export class GitBranchStore implements ThreadStore {
       const remoteRef = `refs/remotes/${remote}/${dataBranch}`;
       let pulled = 0;
       let merged = 0;
+      const discarded: string[] = [];
 
       // Retry when a teammate pushes between our fetch and our push.
       for (let attempt = 1; ; attempt++) {
         const remoteExists = await this.fetch(wt);
         if (remoteExists) {
           pulled += await this.countCommits(wt, `HEAD..${remoteRef}`);
-          merged += await this.integrate(wt, remoteRef);
+          merged += await this.integrate(wt, remoteRef, discarded);
+          discarded.push(...(await this.normalizeTombstones(wt)));
         }
         const pushed = await this.countCommits(wt, remoteExists ? `${remoteRef}..HEAD` : 'HEAD');
-        if (remoteExists && pushed === 0) return { pulled, pushed, merged };
+        if (remoteExists && pushed === 0) return { pulled, pushed, merged, discarded: [...new Set(discarded)] };
         try {
           await wt.run(['push', '--quiet', remote, `HEAD:refs/heads/${dataBranch}`], { timeoutMs: NETWORK_TIMEOUT_MS });
           await wt.run(['update-ref', remoteRef, 'HEAD']);
-          return { pulled, pushed, merged };
+          return { pulled, pushed, merged, discarded: [...new Set(discarded)] };
         } catch (err) {
           const rejected = err instanceof GitError && /rejected|non-fast-forward|fetch first/i.test(err.stderr);
           if (!rejected || attempt >= MAX_PUSH_ATTEMPTS) throw err;
         }
       }
     });
+  }
+
+  /**
+   * A text-level rebase can merge a teammate's edit into an expiry tombstone
+   * without any conflict, bringing its content back. Rewrite every such thread
+   * as a clean tombstone and return the ids, so the people involved are told.
+   */
+  private async normalizeTombstones(wt: Git): Promise<string[]> {
+    const dir = path.join(wt.cwd, THREADS_DIR);
+    const entries = await readdir(dir).catch(() => [] as string[]);
+    const fixed: string[] = [];
+    for (const f of entries.filter((e) => e.endsWith('.json'))) {
+      const parsed = Thread.safeParse(JSON.parse(await readFile(path.join(dir, f), 'utf8')));
+      if (!parsed.success || parsed.data.status !== 'expired') continue;
+      const t = parsed.data;
+      const clean = expireThread(t, new Date(t.updatedAt));
+      if (JSON.stringify(clean) === JSON.stringify(t)) continue;
+      await writeFile(path.join(dir, f), `${JSON.stringify(clean, null, 2)}\n`);
+      fixed.push(t.id);
+    }
+    if (fixed.length) await this.commitPending(wt, `normalize ${fixed.length} expired thread(s) after merge`);
+    return fixed;
   }
 
   async status(): Promise<StoreStatus> {
@@ -370,7 +394,7 @@ export class GitBranchStore implements ThreadStore {
    * each conflicted thread field by field, so people never see a git conflict.
    * Returns how many threads needed merging.
    */
-  private async integrate(wt: Git, remoteRef: string): Promise<number> {
+  private async integrate(wt: Git, remoteRef: string, discarded: string[]): Promise<number> {
     const config = await this.commitConfig();
     if ((await wt.tryRun(['rebase', remoteRef], { config })) !== null) return 0;
     await wt.tryRun(['rebase', '--abort']);
@@ -389,6 +413,7 @@ export class GitBranchStore implements ThreadStore {
         // Stage 2 is our version, stage 3 theirs; one is missing if a side deleted the file.
         const versions = (await Promise.all([2, 3].map((stage) => wt.tryRun(['show', `:${stage}:${file}`]))))
           .filter((v): v is string => v !== null);
+        if (replacesLiveThread(file, versions)) discarded.push(path.basename(file, '.json'));
         await writeFile(path.join(wt.cwd, file), mergeRecord(file, versions));
         await wt.run(['add', '--', file]);
       }
@@ -443,6 +468,13 @@ export class GitBranchStore implements ThreadStore {
   private async countCommits(wt: Git, range: string): Promise<number> {
     return Number(await wt.run(['rev-list', '--count', range]));
   }
+}
+
+/** True when a teammate's expiry tombstone would replace a live copy of the same thread, dropping its unsynced changes. */
+function replacesLiveThread(file: string, versions: string[]): boolean {
+  if (!file.startsWith(`${THREADS_DIR}/`)) return false;
+  const statuses = versions.map((v) => (JSON.parse(v) as { status?: string }).status);
+  return statuses.includes('expired') && statuses.some((s) => s !== 'expired');
 }
 
 /** Merged file content for a conflicted record, chosen by its directory. Anything else is not ours to merge. */

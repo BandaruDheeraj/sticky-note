@@ -23,5 +23,8 @@ export const syncCommand = defineCommand({
       return;
     }
     out.success(`Synced ${config.dataBranch} with ${config.remote}: pulled ${result.pulled}, pushed ${result.pushed}${result.merged ? `, merged ${result.merged} thread(s)` : ''}`);
+    if (result.discarded.length) {
+      out.warn(`Expired by a teammate's gc while you had unsynced changes to them, so those changes were dropped: ${result.discarded.join(', ')}`);
+    }
   },
 });

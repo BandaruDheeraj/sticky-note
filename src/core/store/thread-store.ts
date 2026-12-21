@@ -16,6 +16,8 @@ export interface SyncResult {
   pushed: number;
   /** Threads edited on both sides and merged automatically. */
   merged: number;
+  /** Ids of live threads replaced by a teammate's expiry tombstone; their unsynced changes were dropped. */
+  discarded: string[];
 }
 
 export interface StoreStatus {

@@ -240,6 +240,10 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
       });
       const result = await deps.store.sync();
       await deps.log(result.skipped ? `sync skipped: ${result.skipped}` : `synced: pulled ${result.pulled}, pushed ${result.pushed}${result.merged ? `, merged ${result.merged} thread(s)` : ''}`);
+      if (result.discarded.length) {
+        const notice = `sticky-note: a teammate's gc expired ${result.discarded.length} thread(s) you had unsynced changes to, so those changes were dropped (${result.discarded.join(', ')}). Run "sticky-note show <id>" to see what remains.`;
+        return { notice };
+      }
       return {};
     }
   }
