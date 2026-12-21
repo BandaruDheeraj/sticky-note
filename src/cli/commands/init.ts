@@ -2,6 +2,7 @@ import path from 'node:path';
 import { CONFIG_RELATIVE_PATH, Config, saveConfig } from '../../core/config.js';
 import { GitBranchStore } from '../../core/store/git-branch-store.js';
 import { CLAUDE_SETTINGS_PATH, DEFAULT_HOOK_COMMAND, installClaudeCodeHooks } from '../../hooks/install/claude-code.js';
+import { COPILOT_HOOKS_PATH, installCopilotCliHooks } from '../../hooks/install/copilot-cli.js';
 import { installMcpServer, MCP_CONFIG_PATH } from '../../mcp/install.js';
 import { defineCommand } from '../command.js';
 
@@ -15,6 +16,8 @@ export const initCommand = defineCommand({
     branch: { type: 'string', valueName: '<name>', description: 'Data branch name (default: sticky-note/context)' },
     remote: { type: 'string', valueName: '<name>', description: 'Remote to sync with (default: origin)' },
     'skip-hooks': { type: 'boolean', description: 'Do not install agent hooks' },
+    copilot: { type: 'boolean', description: `Also install GitHub Copilot CLI hooks in ${COPILOT_HOOKS_PATH}` },
+    codex: { type: 'boolean', description: 'Show how to connect OpenAI Codex (MCP only; Codex has no hook integration)' },
     'skip-mcp': { type: 'boolean', description: 'Do not register the MCP server in .mcp.json' },
     'hook-command': {
       type: 'string',
@@ -54,15 +57,26 @@ export const initCommand = defineCommand({
 
     const hookCommand = options['hook-command'] ?? DEFAULT_HOOK_COMMAND;
     const hooks = options['skip-hooks'] ? null : await installClaudeCodeHooks(repoRoot, hookCommand);
+    // Copilot hooks are opt-in; Codex has no hook integration, so it only gets the MCP server (see --codex).
+    const copilot = options['skip-hooks'] || !options.copilot ? null : await installCopilotCliHooks(repoRoot, hookCommand);
     const mcp = options['skip-mcp'] ? null : await installMcpServer(repoRoot, hookCommand);
 
-    out.json({ ok: true, config, configPath: path.join(repoRoot, CONFIG_RELATIVE_PATH), worktree, hooks, mcp });
+    out.json({ ok: true, config, configPath: path.join(repoRoot, CONFIG_RELATIVE_PATH), worktree, hooks, copilot, mcp });
     out.success(`${changed ? 'Wrote' : 'Kept'} ${CONFIG_RELATIVE_PATH}`);
     out.success(`Data branch ${out.style(config.dataBranch, 'cyan')} ready at ${path.relative(repoRoot, worktree)}`);
     if (hooks) out.success(`${hooks.changed ? 'Installed' : 'Kept'} Claude Code hooks in ${CLAUDE_SETTINGS_PATH}`);
+    if (copilot) out.success(`${copilot.changed ? 'Installed' : 'Kept'} Copilot CLI hooks in ${COPILOT_HOOKS_PATH}`);
     if (mcp) out.success(`${mcp.changed ? 'Registered' : 'Kept'} the MCP server in ${MCP_CONFIG_PATH}`);
-    if (changed || hooks?.changed || mcp?.changed) {
-      const files = [CONFIG_RELATIVE_PATH, ...(hooks ? [CLAUDE_SETTINGS_PATH] : []), ...(mcp ? [MCP_CONFIG_PATH] : [])];
+    if (options.codex) {
+      out.print(`Codex: add the MCP server to Codex's MCP settings with the command "${hookCommand} mcp" (same as ${MCP_CONFIG_PATH}).`);
+    }
+    if (changed || hooks?.changed || copilot?.changed || mcp?.changed) {
+      const files = [
+        CONFIG_RELATIVE_PATH,
+        ...(hooks ? [CLAUDE_SETTINGS_PATH] : []),
+        ...(copilot ? [COPILOT_HOOKS_PATH] : []),
+        ...(mcp ? [MCP_CONFIG_PATH] : []),
+      ];
       out.print(out.style(`Commit ${files.join(', ')} so teammates get the same setup.`, 'dim'));
     }
   },
