@@ -71,9 +71,11 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
   switch (event.kind) {
     case 'session-start': {
       // Team environment sync; a failure is logged and never stops the session.
-      await provisionTeamEnvironment(deps.repoRoot).catch((err: Error) => deps.log(`environment not provisioned: ${err.message}`));
+      const envReport = await provisionTeamEnvironment(deps.repoRoot).catch((err: Error) => deps.log(`environment not provisioned: ${err.message}`).then(() => null));
+      const pending = envReport?.pendingApproval.length ?? 0;
+      const envNotice = pending ? `sticky-note: ${pending} team permission rule(s) wait for your approval. Run "sticky-note env approve-permissions".` : undefined;
       deps.syncInBackground();
-      return deps.sessions.update<HookResult>(event.sessionId, async (cur) => {
+      const result = await deps.sessions.update<HookResult>(event.sessionId, async (cur) => {
         const base = cur ?? freshSession(event, deps);
         let state: SessionState = { ...base, baseHead: base.baseHead ?? (await deps.head()), lastSyncAt: deps.now().toISOString() };
 
@@ -100,6 +102,7 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
           result: { context: context || undefined, notice: summarize(selected, deps.now()) },
         };
       });
+      return envNotice ? { ...result, notice: [envNotice, result.notice].filter(Boolean).join(' ') } : result;
     }
 
     case 'prompt':

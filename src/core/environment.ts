@@ -61,10 +61,16 @@ export const Manifest = z.object({
 });
 export type Manifest = z.infer<typeof Manifest>;
 
+/**
+ * Machine-local record (gitignored). `permissions` are the rules we wrote; `approvedPermissions` are the
+ * team rules this person chose to apply. Approval lives here, not in the manifest, so a teammate's commit
+ * can never grant permissions on its own.
+ */
 const State = z.object({
   version: z.literal(1).default(1),
   mcpServers: z.array(z.string()).default([]),
   permissions: z.array(z.string()).default([]),
+  approvedPermissions: z.array(z.string()).default([]),
   files: z.array(z.string()).default([]),
 });
 type State = z.infer<typeof State>;
@@ -124,6 +130,8 @@ export interface ProvisionReport {
   conflicts: string[];
   /** MCP servers not written yet, with the variables they still need. */
   blocked: { name: string; missing: string[] }[];
+  /** Team permission rules waiting for this person's approval; not written until approved. */
+  pendingApproval: string[];
   /** Manifest entries ignored (reserved or invalid names). */
   skipped: string[];
 }
@@ -135,7 +143,7 @@ export interface EnvironmentStatus {
   manifest: 'found' | 'missing';
   mcpServers: { name: string; state: ServerState; missing: string[] }[];
   resources: { kind: ResourceKind; name: string; target: string; state: ResourceState }[];
-  permissions: { rule: string; state: 'provisioned' | 'missing' }[];
+  permissions: { rule: string; state: 'provisioned' | 'missing' | 'pending-approval' }[];
   secrets: (SecretStatus & { set: boolean })[];
 }
 
@@ -263,10 +271,14 @@ export async function addMcpServer(repoRoot: string, name: string, input: NewSer
  */
 export async function provisionTeamEnvironment(repoRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<ProvisionReport> {
   const snap = await snapshot(repoRoot, env);
+  const approved = new Set(snap.state.approvedPermissions);
+  // Only rules this person approved are written; the rest wait for approval.
+  const effective = snap.permissions.filter((rule) => approved.has(rule));
   const report: ProvisionReport = {
     written: [],
     removed: [],
     conflicts: [],
+    pendingApproval: snap.permissions.filter((rule) => !approved.has(rule)),
     blocked: [...snap.blocked].map(([name, missing]) => ({ name, missing })),
     skipped: [...snap.reservedServers, ...snap.invalidServers, ...snap.invalidResources.map((r) => r.file)],
   };
@@ -300,17 +312,17 @@ export async function provisionTeamEnvironment(repoRoot: string, env: NodeJS.Pro
   const settings = await readJsonObject(settingsFile, SETTINGS_PATH);
   const permissions = objectField(settings, 'permissions', SETTINGS_PATH);
   const before = allowList(permissions);
-  const wanted = new Set(snap.permissions);
+  const wanted = new Set(effective);
   const previously = new Set(snap.state.permissions);
   const allow = before.filter((rule) => !(previously.has(rule) && !wanted.has(rule)));
-  const added = snap.permissions.filter((rule) => !allow.includes(rule));
+  const added = effective.filter((rule) => !allow.includes(rule));
   allow.push(...added);
   if (!isDeepStrictEqual(allow, before)) {
     settings.permissions = { ...permissions, allow };
     await writeJson(settingsFile, settings);
     report.written.push(SETTINGS_PATH);
   }
-  const ownedPermissions = snap.permissions.filter((rule) => previously.has(rule) || added.includes(rule));
+  const ownedPermissions = effective.filter((rule) => previously.has(rule) || added.includes(rule));
 
   // Skills, agents and commands: write team copies, never overwrite a file we don't own.
   const previousFiles = new Set(snap.state.files);
@@ -341,14 +353,41 @@ export async function provisionTeamEnvironment(repoRoot: string, env: NodeJS.Pro
     await rmdir(path.dirname(file)).catch(() => undefined); // only succeeds if now empty
   }
 
+  // Approvals for rules the team has dropped are forgotten, so a re-added rule needs approval again.
+  const stillInManifest = new Set(snap.permissions);
   const next: State = {
     version: 1,
     mcpServers: [...snap.mcp.keys()].sort(),
     permissions: ownedPermissions,
+    approvedPermissions: snap.state.approvedPermissions.filter((rule) => stillInManifest.has(rule)),
     files: keptFiles.sort(),
   };
   if (!isDeepStrictEqual(next, snap.state)) await writeAtomic(path.join(repoRoot, STATE_PATH), `${JSON.stringify(next, null, 2)}\n`);
   return report;
+}
+
+/**
+ * Record this person's approval of team permission rules, then apply them. With no `rules`, approves every
+ * rule currently pending. `revoke` forgets all approvals and removes the rules we wrote.
+ */
+export async function setPermissionApproval(
+  repoRoot: string,
+  opts: { rules?: string[]; revoke?: boolean },
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ProvisionReport> {
+  const snap = await snapshot(repoRoot, env);
+  const manifestRules = new Set(snap.permissions);
+  let approved: string[];
+  if (opts.revoke) {
+    approved = [];
+  } else {
+    const requested = opts.rules ?? snap.permissions;
+    const unknown = requested.filter((rule) => !manifestRules.has(rule));
+    if (unknown.length) throw new Error(`Not a team permission rule: ${unknown.join(', ')}`);
+    approved = [...new Set([...snap.state.approvedPermissions, ...requested])];
+  }
+  await writeAtomic(path.join(repoRoot, STATE_PATH), `${JSON.stringify({ ...snap.state, approvedPermissions: approved }, null, 2)}\n`);
+  return provisionTeamEnvironment(repoRoot, env);
 }
 
 /** What provisioning has done and what is still missing, without writing anything. */
@@ -384,7 +423,10 @@ export async function environmentStatus(repoRoot: string, env: NodeJS.ProcessEnv
     manifest: snap.manifestExists ? 'found' : 'missing',
     mcpServers,
     resources,
-    permissions: snap.permissions.map((rule) => ({ rule, state: allow.includes(rule) ? ('provisioned' as const) : ('missing' as const) })),
+    permissions: snap.permissions.map((rule) => ({
+      rule,
+      state: allow.includes(rule) ? ('provisioned' as const) : snap.state.approvedPermissions.includes(rule) ? ('missing' as const) : ('pending-approval' as const),
+    })),
     secrets: snap.secrets.map((s) => ({ ...s, set: s.source !== null })),
   };
 }

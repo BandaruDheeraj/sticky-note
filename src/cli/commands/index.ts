@@ -5,7 +5,7 @@ import { bootstrapCommand } from './bootstrap.js';
 import { claimCommand, claimsCommand, unclaimCommand } from './claim.js';
 import { closeCommand } from './close.js';
 import { contextCommand } from './context.js';
-import { envAddServerCommand, envStatusCommand } from './env.js';
+import { envAddServerCommand, envApprovePermissionsCommand, envStatusCommand } from './env.js';
 import { gcCommand } from './gc.js';
 import { initCommand } from './init.js';
 import { mcpCommand } from './mcp.js';
@@ -50,5 +50,6 @@ export function createRegistry(): CommandRegistry {
     bootstrapCommand,
     envStatusCommand,
     envAddServerCommand,
+    envApprovePermissionsCommand,
   );
 }

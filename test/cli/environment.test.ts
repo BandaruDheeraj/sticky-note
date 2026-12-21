@@ -68,6 +68,13 @@ describe('team environment sync', () => {
     expect(mcp.mcpServers.mine).toEqual({ type: 'stdio', command: 'my-tool' });
     expect(await repo.file('.claude/skills/react-doctor/SKILL.md')).toBe('# React doctor\n');
 
+    // Team permission rules wait for this person's approval.
+    const before = JSON.parse(await repo.file('.claude/settings.json'));
+    expect(before.permissions.allow).toEqual(['Bash(ls)']);
+    expect(before.hooks.Stop).toHaveLength(1);
+
+    const approve = await runCli(['env', 'approve-permissions', '--yes', '--json'], { cwd: repo.dir });
+    expect(approve.code).toBe(0);
     const settings = JSON.parse(await repo.file('.claude/settings.json'));
     expect(settings.permissions.allow).toEqual(['Bash(ls)', 'Bash(npm test:*)']);
     expect(settings.hooks.Stop).toHaveLength(1);
@@ -140,6 +147,7 @@ describe('team environment sync', () => {
 
     const repo = await teamRepo();
     await repo.start();
+    expect((await runCli(['env', 'approve-permissions', '--yes'], { cwd: repo.dir })).code).toBe(0);
     const human = (await runCli(['env', 'status'], { cwd: repo.dir })).out;
     expect(human).toMatch(/provisioned\s+context7/);
     expect(human).toMatch(/provisioned\s+\.claude\/skills\/react-doctor\/SKILL\.md/);

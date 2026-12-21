@@ -11,6 +11,7 @@ import {
   renderEnvironmentStatus,
   saveSecrets,
   secretsIn,
+  setPermissionApproval,
 } from '../../src/core/environment.js';
 import { cleanupTmpDirs, tmpDir } from '../helpers/repo.js';
 
@@ -127,7 +128,7 @@ describe('provisioning merge rules', () => {
       JSON.stringify({ permissions: { allow: ['Bash(ls)', 'Bash(npm test:*)'], deny: ['Bash(rm -rf:*)'] }, hooks: { Stop: [] } }, null, 2),
     );
 
-    await provisionTeamEnvironment(dir);
+    await setPermissionApproval(dir, { rules: ['Bash(npm test:*)', 'Bash(npx sticky-note:*)'] });
     const settings = await readJson(dir, '.claude/settings.json');
     expect(settings.permissions).toEqual({
       allow: ['Bash(ls)', 'Bash(npm test:*)', 'Bash(npx sticky-note:*)'],
@@ -191,9 +192,36 @@ describe('provisioning merge rules', () => {
     expect(await read(dir, '.mcp.json')).toBe('{ not json');
   });
 
+  it('does not apply team permission rules until the person approves them', async () => {
+    const dir = await team({ permissions: ['Bash(npm test:*)'] });
+    await write(dir, '.claude/settings.json', JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }, null, 2));
+
+    const report = await provisionTeamEnvironment(dir);
+    expect(report.pendingApproval).toEqual(['Bash(npm test:*)']);
+    expect((await readJson(dir, '.claude/settings.json')).permissions.allow).toEqual(['Bash(ls)']);
+
+    await setPermissionApproval(dir, { rules: ['Bash(npm test:*)'] });
+    expect((await readJson(dir, '.claude/settings.json')).permissions.allow).toEqual(['Bash(ls)', 'Bash(npm test:*)']);
+  });
+
+  it('asks again when a team rule changes, and forgets approval of a rule the team dropped', async () => {
+    const dir = await team({ permissions: ['Bash(npm test:*)'] });
+    await setPermissionApproval(dir, { rules: ['Bash(npm test:*)'] });
+
+    await write(dir, '.sticky-note/environment/manifest.json', JSON.stringify({ permissions: ['Bash(npm run *)'] }));
+    const changed = await provisionTeamEnvironment(dir);
+    expect(changed.pendingApproval).toEqual(['Bash(npm run *)']);
+    expect((await readJson(dir, '.claude/settings.json')).permissions.allow).toEqual([]);
+
+    await write(dir, '.sticky-note/environment/manifest.json', JSON.stringify({ permissions: [] }));
+    await provisionTeamEnvironment(dir);
+    await write(dir, '.sticky-note/environment/manifest.json', JSON.stringify({ permissions: ['Bash(npm run *)'] }));
+    expect((await provisionTeamEnvironment(dir)).pendingApproval).toEqual(['Bash(npm run *)']);
+  });
+
   it('does nothing in a repo without a team environment', async () => {
     const dir = await tmpDir();
-    expect(await provisionTeamEnvironment(dir)).toEqual({ written: [], removed: [], conflicts: [], blocked: [], skipped: [] });
+    expect(await provisionTeamEnvironment(dir)).toEqual({ written: [], removed: [], conflicts: [], blocked: [], skipped: [], pendingApproval: [] });
     await expect(stat(path.join(dir, '.mcp.json'))).rejects.toThrow();
   });
 });

@@ -29,7 +29,23 @@ When one person's agent works on something, the next person's agent already know
 | **Overlap check** | `sticky-note overlap` lists teammates' claims and open threads on the files you name, or on files with uncommitted changes. |
 | **Agent notes** | The MCP `write_thread` tool lets an agent record notes, touched files and failed approaches on a new or existing thread, and mark it stuck. |
 
-**Not built yet** (planned for Release 1): automatic stuck detection, the remote MCP server, Copilot CLI and Codex support, the cloud backend (real-time presence without git), and environment sync.
+| **Stuck detection** | A command that fails 3 times in a row, with no edit in between, marks the thread `stuck` (a notice is shown). An edit, or `sticky-note resume`, returns it to active. |
+| **Failed approaches** | Failing Bash commands are recorded automatically as failed approaches: the command and its error, redacted when `redactTranscripts` is on, at most 5 per session. Re-run `init` to install the failure hook in existing repos. |
+| **Copilot CLI** | `sticky-note init --copilot` installs hooks into `.github/hooks/hooks.json`. Context and file tracking run through `run-hook copilot-cli`. |
+| **Codex** | MCP only. `sticky-note init --codex` prints the MCP command to register. There is no hook integration. |
+| **Team environment** | Commit MCP servers, skills, agents, commands and permissions under `.sticky-note/environment/`. They are provisioned into `.mcp.json`, `.claude/settings.json` and `.claude/{skills,agents,commands}` at session start. Local and git only. |
+
+**Not built yet** (planned for Release 1): the remote MCP server and the cloud backend (real-time presence without git).
+
+## Team environment
+
+Your own MCP servers, permissions and files are never changed. Team copies are updated or removed only when the team changes them.
+
+- `sticky-note env add-server github --arg=-y --arg=@modelcontextprotocol/server-github --env GITHUB_PERSONAL_ACCESS_TOKEN=GITHUB_TOKEN` adds a server to the manifest.
+- A server that needs a secret is skipped until the value exists. `sticky-note bootstrap` prompts for missing values and saves them to the gitignored `.env`. Values are never committed or printed.
+- **Team permission rules are opt-in.** They are not applied until each person runs `sticky-note env approve-permissions` (add `--yes` to approve all pending rules). Approval is stored only on this machine. A new or changed rule asks again, and `--revoke` clears every approval.
+- `sticky-note env status` shows what is provisioned and what is missing. Agents can call the `get_environment_status` MCP tool for the same view.
+- Claude Code does not read `.env`. A secret that exists only there reaches an MCP server only if it is exported in the shell that starts Claude.
 
 ## Requirements
 
@@ -233,6 +249,10 @@ The server reads local data and starts a background sync when it launches. To us
 | `sticky-note overlap [files...]` | Teammates' claims and open threads on the given files, or on files with uncommitted changes if none are given |
 | `sticky-note gc` | Mark idle open threads stale and expire old closed ones (see [Configuration](#configuration)). `--dry-run` shows what would change |
 | `sticky-note reset --force` | Delete all threads and transcripts for the whole team; the deletion is shared on the next `sync`. `--keep-audit` keeps the audit trail. Claims are not touched |
+| `sticky-note env status` | What the team environment provisioned here and what is missing |
+| `sticky-note env add-server <name>` | Add an MCP server to the team manifest. `--command`, `--arg`, `--env KEY=VAR`, `--description` |
+| `sticky-note env approve-permissions` | Approve team permission rules on this machine. `--yes` approves all pending; `--revoke` clears approvals |
+| `sticky-note bootstrap` | Prompt for missing secrets and save them to the gitignored `.env` |
 | `sticky-note migrate-v3` | Import threads and transcripts from a v3 data branch (`sticky-note/data` by default). `--branch <name>`, `--dry-run` |
 
 Every command accepts `--json` (machine-readable output), `--cwd <dir>` and `-h`/`--help`.

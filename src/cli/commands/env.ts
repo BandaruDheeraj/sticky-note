@@ -1,4 +1,4 @@
-import { addMcpServer, environmentStatus, MANIFEST_PATH, renderEnvironmentStatus } from '../../core/environment.js';
+import { addMcpServer, environmentStatus, MANIFEST_PATH, renderEnvironmentStatus, setPermissionApproval } from '../../core/environment.js';
 import { defineCommand } from '../command.js';
 import { UsageError } from '../errors.js';
 
@@ -58,5 +58,46 @@ export const envAddServerCommand = defineCommand({
     out.json({ ok: true, name: args.name, result, manifest: MANIFEST_PATH });
     out.success(`${result === 'added' ? 'Added' : 'Updated'} MCP server ${out.style(args.name!, 'cyan')} in ${MANIFEST_PATH}`);
     out.print(out.style('Commit the manifest. If the server needs secrets, run "sticky-note bootstrap".', 'dim'));
+  },
+});
+
+export const envApprovePermissionsCommand = defineCommand({
+  name: 'env approve-permissions',
+  summary: 'Approve the team permission rules that apply to you',
+  description:
+    `Team permission rules in ${MANIFEST_PATH} are not applied until you approve them. Approval is stored only on this ` +
+    'machine, so a teammate\'s commit cannot grant permissions on its own. A new or changed rule waits for approval again. ' +
+    'With no rules named, approves every pending rule; --yes is required for that, so you see the list first.',
+  args: [{ name: 'rules', description: 'Specific rules to approve (default: all pending)', variadic: true }],
+  options: {
+    yes: { type: 'boolean', description: 'Approve all pending rules without naming them' },
+    revoke: { type: 'boolean', description: 'Forget every approval and remove the rules sticky-note wrote' },
+  },
+  examples: ['sticky-note env approve-permissions', 'sticky-note env approve-permissions --yes', 'sticky-note env approve-permissions --revoke'],
+
+  async run({ out, services, cwd }, { rest, options }) {
+    const repoRoot = await services.repoRoot();
+    if (options.revoke) {
+      const report = await setPermissionApproval(repoRoot, { revoke: true });
+      out.json({ ok: true, revoked: true, report });
+      return out.print('Approvals cleared; team permission rules removed from this machine.');
+    }
+
+    const status = await environmentStatus(repoRoot);
+    const pending = status.permissions.filter((p) => p.state === 'pending-approval').map((p) => p.rule);
+    if (rest.length === 0 && pending.length === 0) {
+      out.json({ ok: true, pending: [] });
+      return out.print('No team permission rules are waiting for approval.');
+    }
+    if (rest.length === 0 && !options.yes) {
+      out.json({ ok: false, pending });
+      out.print('Team permission rules waiting for your approval:');
+      for (const rule of pending) out.print(`  ${rule}`);
+      throw new UsageError('Nothing approved yet', 'Re-run with --yes to approve all of them, or name the rules you want.');
+    }
+
+    const report = await setPermissionApproval(repoRoot, { rules: rest.length ? rest : pending });
+    out.json({ ok: true, approved: rest.length ? rest : pending, report });
+    out.success(`Approved ${rest.length ? rest.length : pending.length} rule(s). They apply now.`);
   },
 });
