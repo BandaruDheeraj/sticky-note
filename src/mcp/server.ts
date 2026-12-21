@@ -5,6 +5,7 @@ import { flattenAudit } from '../core/audit.js';
 import { activeClaims, addClaims, ClaimSet, DEFAULT_CLAIM_HOURS, ownerKey } from '../core/claim.js';
 import { AmbiguousIdError } from '../core/store/thread-store.js';
 import { lineAttribution } from '../core/blame.js';
+import { environmentStatus, renderEnvironmentStatus } from '../core/environment.js';
 import { GitError } from '../core/git.js';
 import { redactSecrets } from '../core/redact.js';
 import { addNotes, closeThread, createThread, samePerson, type FailedApproach, type Thread } from '../core/thread.js';
@@ -377,6 +378,24 @@ export function createMcpServer(services: Services, version: string): McpServer 
       if (updated === thread) return text(`Nothing new to add to thread ${thread.id}.`);
       await store.save(updated, `thread ${updated.id}: notes from agent`);
       return text(`Added to thread ${updated.id} "${updated.title}". Teammates see it after the next sync.`);
+    },
+  );
+
+  server.registerTool(
+    'get_environment_status',
+    {
+      title: 'Team environment status',
+      description:
+        "What the team's shared AI setup (MCP servers, skills, agents, commands, permissions) has provisioned in this repo, and what is missing. " +
+        'Missing secrets are named but never shown. If any are missing, ask the user to run "sticky-note bootstrap". Read-only.',
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        return text(renderEnvironmentStatus(await environmentStatus(await services.repoRoot())).join('\n'));
+      } catch (err) {
+        return error(`Could not read the team environment: ${(err as Error).message}`);
+      }
     },
   );
 

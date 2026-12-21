@@ -41,6 +41,7 @@ describe('MCP server', () => {
       'claim_files',
       'close_thread',
       'get_audit_trail',
+      'get_environment_status',
       'get_file_context',
       'get_full_transcript',
       'get_line_attribution',

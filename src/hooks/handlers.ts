@@ -1,4 +1,5 @@
 import type { Config } from '../core/config.js';
+import { provisionTeamEnvironment } from '../core/environment.js';
 import { redactSecrets } from '../core/redact.js';
 import { SessionState, type SessionStore } from '../core/session.js';
 import type { ThreadStore } from '../core/store/thread-store.js';
@@ -67,6 +68,8 @@ export async function handleHookEvent(event: HookEvent, deps: HookDeps): Promise
 async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
   switch (event.kind) {
     case 'session-start': {
+      // Team environment sync; a failure is logged and never stops the session.
+      await provisionTeamEnvironment(deps.repoRoot).catch((err: Error) => deps.log(`environment not provisioned: ${err.message}`));
       deps.syncInBackground();
       return deps.sessions.update<HookResult>(event.sessionId, async (cur) => {
         const base = cur ?? freshSession(event, deps);
