@@ -13,6 +13,8 @@ export type HookEvent =
   | (BaseEvent & { kind: 'prompt'; prompt: string })
   | (BaseEvent & { kind: 'tool-before'; toolName: string; toolInput: Record<string, unknown> })
   | (BaseEvent & { kind: 'tool-used'; toolName: string; toolInput: Record<string, unknown> })
+  /** A tool call that failed. `interrupted` is true when the user stopped or rejected it. */
+  | (BaseEvent & { kind: 'tool-failed'; toolName: string; toolInput: Record<string, unknown>; error: string; interrupted: boolean })
   | (BaseEvent & { kind: 'turn-end' })
   | (BaseEvent & { kind: 'session-end'; reason: string; transcriptPath?: string });
 

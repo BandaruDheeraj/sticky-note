@@ -3,7 +3,8 @@ import { redactSecrets } from '../core/redact.js';
 import { SessionState, type SessionStore } from '../core/session.js';
 import type { ThreadStore } from '../core/store/thread-store.js';
 import type { ActiveClaim } from '../core/claim.js';
-import { createThread, endSession, heartbeat, recordActivity, resumeThread, titleFromText, type Person, type Thread } from '../core/thread.js';
+import { addNotes, createThread, endSession, heartbeat, recordActivity, resumeThread, titleFromText, type Person, type Thread } from '../core/thread.js';
+import { isUserStop, recordFailure, recordProgress, STUCK_REPEAT_THRESHOLD } from './failures.js';
 import {
   BACKGROUND_SYNC_INTERVAL_MS,
   HISTORY_LIMIT,
@@ -54,7 +55,8 @@ export interface HookDeps {
  *  - tool-before:   before an edit, warn once per file about teammates' claims or open threads on it,
  *                   and show the file's history the first time it's touched
  *  - tool-used:     note edited files; after a read, show the file's history on first touch
- *  - turn-end:      commit the planned thread and noted files, heartbeat + new commits;
+ *  - tool-failed:   note a failed approach; mark the thread stuck after a repeated failure (see failures.ts)
+ *  - turn-end:      commit the planned thread, noted files and failures, heartbeat + new commits;
  *                   background sync (at once for a new thread, else throttled)
  *  - session-end:   flush, mark the session ended, forget it, and sync
  */
@@ -184,7 +186,7 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
       if (touched.length === 0) return {};
       return deps.sessions.update<HookResult>(event.sessionId, async (cur) => {
         let state = cur ?? freshSession(event, deps);
-        if (edited.length) state = { ...state, pendingFiles: [...new Set([...state.pendingFiles, ...edited])], updatedAt: deps.now().toISOString() };
+        if (edited.length) state = { ...state, ...recordProgress(state), pendingFiles: [...new Set([...state.pendingFiles, ...edited])], updatedAt: deps.now().toISOString() };
 
         // Reads: show the file's history on first touch (edits already got it before the edit).
         const firstTouch = touched.filter((f) => !state.touchedFiles.includes(f));
@@ -193,6 +195,23 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
         const history = await historyFor(firstTouch, threads, state, deps);
         state = markSurfaced({ ...state, touchedFiles: [...state.touchedFiles, ...firstTouch] }, history.shown);
         return { next: state, result: { context: history.text || undefined, notice: summarize(history.shown, deps.now()) } };
+      });
+    }
+
+    case 'tool-failed': {
+      // A call the user rejected or stopped is not the agent failing.
+      if (isUserStop(event.error, event.interrupted)) return {};
+      return deps.sessions.update<HookResult>(event.sessionId, async (cur) => {
+        const state = cur ?? freshSession(event, deps);
+        const step = recordFailure(
+          state,
+          { toolName: event.toolName, toolInput: event.toolInput, error: event.error, at: deps.now().toISOString() },
+          (text) => clean(text, deps),
+        );
+        const notice = step.becameStuck
+          ? `sticky-note: marked this thread stuck: "${step.becameStuck.description}" failed ${STUCK_REPEAT_THRESHOLD} times in a row`
+          : undefined;
+        return { next: { ...state, ...step.state, updatedAt: deps.now().toISOString() }, result: { notice } };
       });
     }
 
@@ -264,18 +283,56 @@ async function flush(state: SessionState, deps: HookDeps): Promise<SessionState>
       session: { id: state.sessionId, agent: state.agent, startedAt: state.startedAt, lastActiveAt: now.toISOString() },
       now: new Date(state.pendingThread.createdAt),
     });
-    await deps.store.save(thread, `thread ${thread.id}: started in ${state.agent}`);
+    const outcome = applyOutcome(thread, state, deps);
+    await deps.store.save(outcome.thread, `thread ${thread.id}: started in ${state.agent}`);
     await deps.store.appendAudit(deps.identity, { action: 'thread.created', threadId: thread.id, detail: thread.title });
-    return { ...state, threadId: thread.id, pendingThread: null, pendingFiles: [], updatedAt: now.toISOString() };
+    return {
+      ...state,
+      threadId: thread.id,
+      pendingThread: null,
+      pendingFiles: [],
+      pendingFailures: [],
+      pendingStatus: null,
+      stuckMarked: outcome.stuckMarked,
+      updatedAt: now.toISOString(),
+    };
   }
 
-  if (!state.threadId || state.pendingFiles.length === 0) return state;
+  const hasOutcome = state.pendingFailures.length > 0 || state.pendingStatus !== null;
+  if (!state.threadId || (state.pendingFiles.length === 0 && !hasOutcome)) return state;
   const thread = await deps.store.get(state.threadId);
+  let stuckMarked = state.stuckMarked;
   if (thread) {
-    const updated = recordActivity(thread, { files: state.pendingFiles, person: deps.identity, now });
-    if (updated !== thread) await deps.store.save(updated, `thread ${thread.id}: ${state.pendingFiles.length} file(s) touched`);
+    const withFiles = recordActivity(thread, { files: state.pendingFiles, person: deps.identity, now });
+    const outcome = applyOutcome(withFiles, state, deps);
+    stuckMarked = outcome.stuckMarked;
+    if (outcome.thread !== thread) {
+      const parts = [
+        state.pendingFiles.length && `${state.pendingFiles.length} file(s) touched`,
+        state.pendingFailures.length && `${state.pendingFailures.length} failed approach(es)`,
+        outcome.thread.status !== thread.status && `status ${outcome.thread.status}`,
+      ].filter(Boolean);
+      await deps.store.save(outcome.thread, `thread ${thread.id}: ${parts.join(', ')}`);
+    }
   }
-  return { ...state, pendingFiles: [], updatedAt: now.toISOString() };
+  return { ...state, pendingFiles: [], pendingFailures: [], pendingStatus: null, stuckMarked, updatedAt: now.toISOString() };
+}
+
+/** Write a session's failed approaches and stuck/active decision onto its thread. */
+function applyOutcome(thread: Thread, state: SessionState, deps: HookDeps): { thread: Thread; stuckMarked: boolean } {
+  const toStuck = state.pendingStatus === 'stuck' && thread.status === 'active';
+  const toActive = state.pendingStatus === 'active' && thread.status === 'stuck';
+  const updated = addNotes(
+    thread,
+    {
+      failedApproaches: state.pendingFailures,
+      ...(toStuck && { status: 'stuck' as const }),
+      ...(toActive && { status: 'active' as const }),
+    },
+    { person: deps.identity, now: deps.now() },
+  );
+  // Only a stuck this session set is ours to clear; one a teammate set stays until they or a resume change it.
+  return { thread: updated, stuckMarked: toStuck ? true : state.pendingStatus === 'active' ? false : state.stuckMarked };
 }
 
 /** Save a session's transcript on its thread, redacted if configured. Skipped when capture is off or the file is unreadable. */
@@ -370,7 +427,16 @@ async function tryResume(state: SessionState, deps: HookDeps): Promise<{ state: 
   await deps.store.appendAudit(deps.identity, { action: 'thread.resumed', threadId: resumed.id, detail: resumed.title });
 
   return {
-    state: { ...state, threadId: resumed.id, pendingThread: null, updatedAt: deps.now().toISOString() },
+    // Failure streaks and stuck decisions belonged to the previous thread.
+    state: {
+      ...state,
+      threadId: resumed.id,
+      pendingThread: null,
+      failureCounts: {},
+      pendingStatus: null,
+      stuckMarked: false,
+      updatedAt: deps.now().toISOString(),
+    },
     thread: resumed,
   };
 }

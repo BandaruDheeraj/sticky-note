@@ -115,8 +115,8 @@ export function recordActivity(thread: Thread, activity: { files: string[]; pers
 
 /**
  * Attach a new session to an existing thread, continuing it instead of
- * starting fresh. Reopens a closed thread, since someone is working on it
- * again. The old session (if any) is ended separately by the caller first.
+ * starting fresh. Reopens a closed or stale thread, and clears stuck, since
+ * someone is working on it again. The old session (if any) is ended separately by the caller first.
  */
 export function resumeThread(
   thread: Thread,
@@ -125,7 +125,7 @@ export function resumeThread(
 ): Thread {
   const iso = now.toISOString();
   const wasClosed = thread.status === 'closed';
-  const reopen = wasClosed || thread.status === 'stale';
+  const reopen = wasClosed || thread.status === 'stale' || thread.status === 'stuck';
   return {
     ...thread,
     status: reopen ? 'active' : thread.status,

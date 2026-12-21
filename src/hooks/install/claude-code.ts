@@ -29,6 +29,8 @@ const MATCHERS: Partial<Record<(typeof CLAUDE_CODE_EVENTS)[number], string>> = {
   // Only file tools matter; avoids spawning a process for every Bash/Grep call.
   PreToolUse: EDIT_TOOL_NAMES.join('|'),
   PostToolUse: [...EDIT_TOOL_NAMES, ...READ_TOOL_NAMES].join('|'),
+  // Failed test runs and builds are Bash calls; other tools' failures are rarely a stuck signal.
+  PostToolUseFailure: 'Bash',
 };
 
 // Generous because a killed hook is worse than a slow one; SessionEnd also syncs with the remote.
