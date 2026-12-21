@@ -10,8 +10,9 @@ coverage/
 # Personal Claude Code settings
 .claude/settings.local.json
 
-# Local sticky-note state; only the shared config is committed
+# Local sticky-note state; only the shared config and team environment are committed
 .sticky-note/*
 !.sticky-note/config.json
+!.sticky-note/environment/
 
 .wrangler/

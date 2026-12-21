@@ -1,9 +1,11 @@
 import { CommandRegistry } from '../registry.js';
 import { auditCommand } from './audit.js';
 import { blameCommand } from './blame.js';
+import { bootstrapCommand } from './bootstrap.js';
 import { claimCommand, claimsCommand, unclaimCommand } from './claim.js';
 import { closeCommand } from './close.js';
 import { contextCommand } from './context.js';
+import { envAddServerCommand, envStatusCommand } from './env.js';
 import { gcCommand } from './gc.js';
 import { initCommand } from './init.js';
 import { mcpCommand } from './mcp.js';
@@ -45,5 +47,8 @@ export function createRegistry(): CommandRegistry {
     gcCommand,
     resetCommand,
     migrateV3Command,
+    bootstrapCommand,
+    envStatusCommand,
+    envAddServerCommand,
   );
 }
