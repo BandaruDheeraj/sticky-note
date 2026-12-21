@@ -19,7 +19,7 @@ interface HookEntry {
  */
 const isOurs = (entry: HookEntry) =>
   [entry.bash, entry.powershell].some(
-    (command) => typeof command === 'string' && (/\brun-hook copilot-cli$/.test(command) || /\.claude\/hooks\/[\w.-]+\.js"?\s+--copilot-cli/.test(command)),
+    (command) => typeof command === 'string' && (/\brun-hook copilot-cli( --event \w+)?$/.test(command) || /\.claude\/hooks\/[\w.-]+\.js"?\s+--copilot-cli/.test(command)),
   );
 
 /**
@@ -41,8 +41,9 @@ export async function installCopilotCliHooks(repoRoot: string, hookCommand = DEF
   }
 
   const hooks = config.hooks ?? {};
-  const command = `${hookCommand} run-hook copilot-cli`;
+  // The event name rides on the command line, so a payload without hook_event_name still routes correctly.
   for (const event of COPILOT_CLI_EVENTS) {
+    const command = `${hookCommand} run-hook copilot-cli --event ${event}`;
     const kept = (hooks[event] ?? []).filter((entry) => !isOurs(entry));
     hooks[event] = [...kept, { type: 'command', bash: command, powershell: command }];
   }

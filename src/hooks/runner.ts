@@ -9,7 +9,7 @@ import { handleHookEvent } from './handlers.js';
  * agent: errors are written to .git/sticky-note/logs/hooks.log instead.
  * Returns what to print on stdout.
  */
-export async function runHook(adapter: AgentAdapter, rawInput: string): Promise<string> {
+export async function runHook(adapter: AgentAdapter, rawInput: string, eventHint?: string): Promise<string> {
   // A credential prompt would hang the agent; fail fast instead.
   process.env.GIT_TERMINAL_PROMPT = '0';
 
@@ -17,7 +17,12 @@ export async function runHook(adapter: AgentAdapter, rawInput: string): Promise<
   let services: Services | undefined;
   const started = Date.now();
   try {
-    event = adapter.parse(JSON.parse(rawInput));
+    // Some agents don't put the event name in the payload; the installed command passes it instead.
+    const payload = JSON.parse(rawInput) as Record<string, unknown>;
+    if (eventHint && typeof payload === 'object' && payload !== null && payload.hook_event_name === undefined) {
+      payload.hook_event_name = eventHint;
+    }
+    event = adapter.parse(payload);
     if (!event) return '';
 
     services = new Services(event.cwd);

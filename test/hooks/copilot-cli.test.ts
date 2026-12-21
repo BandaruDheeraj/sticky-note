@@ -103,9 +103,11 @@ describe('installCopilotCliHooks', () => {
     expect(config.hooks.errorOccurred).toEqual([{ type: 'command', bash: 'my-error-logger', powershell: 'my-error-logger' }]);
     expect(config.hooks.preToolUse).toEqual([
       { type: 'command', bash: 'npm run lint-staged', powershell: 'npm run lint-staged' },
-      { type: 'command', bash: 'sn run-hook copilot-cli', powershell: 'sn run-hook copilot-cli' },
+      { type: 'command', bash: 'sn run-hook copilot-cli --event preToolUse', powershell: 'sn run-hook copilot-cli --event preToolUse' },
     ]);
-    expect(config.hooks.sessionStart).toEqual([{ type: 'command', bash: 'sn run-hook copilot-cli', powershell: 'sn run-hook copilot-cli' }]);
+    expect(config.hooks.sessionStart).toEqual([
+      { type: 'command', bash: 'sn run-hook copilot-cli --event sessionStart', powershell: 'sn run-hook copilot-cli --event sessionStart' },
+    ]);
     expect(Object.keys(config.hooks).sort()).toEqual(
       ['errorOccurred', 'postToolUse', 'preToolUse', 'sessionEnd', 'sessionStart', 'userPromptSubmitted'],
     );
@@ -114,7 +116,7 @@ describe('installCopilotCliHooks', () => {
     await installCopilotCliHooks(dir, 'node dist/cli.js'); // switching command replaces, doesn't duplicate
     const switched = JSON.parse(await readFile(file(dir), 'utf8'));
     expect(switched.hooks.sessionStart).toEqual([
-      { type: 'command', bash: 'node dist/cli.js run-hook copilot-cli', powershell: 'node dist/cli.js run-hook copilot-cli' },
+      { type: 'command', bash: 'node dist/cli.js run-hook copilot-cli --event sessionStart', powershell: 'node dist/cli.js run-hook copilot-cli --event sessionStart' },
     ]);
   });
 
@@ -143,6 +145,6 @@ describe('init --copilot', () => {
 
     expect((await runCli(['init', '--skip-mcp', '--copilot'], { cwd: dir })).code).toBe(0);
     const config = JSON.parse(await readFile(path.join(dir, '.github', 'hooks', 'hooks.json'), 'utf8'));
-    expect(config.hooks.preToolUse[0].bash).toMatch(/run-hook copilot-cli$/);
+    expect(config.hooks.preToolUse[0].bash).toMatch(/run-hook copilot-cli --event preToolUse$/);
   });
 });
