@@ -8,7 +8,7 @@ import { localStateDir } from '../../src/core/paths.js';
 import { GitBranchStore } from '../../src/core/store/git-branch-store.js';
 import { claudeCodeAdapter } from '../../src/hooks/adapters/claude-code.js';
 import { editedFiles } from '../../src/hooks/edited-files.js';
-import { installClaudeCodeHooks } from '../../src/hooks/install/claude-code.js';
+import { anchorHookCommand, installClaudeCodeHooks, missingHookFiles } from '../../src/hooks/install/claude-code.js';
 import { closeThread, createThread } from '../../src/core/thread.js';
 import { runCli } from '../helpers/cli.js';
 import { cleanupTmpDirs, makeBareRemote, makeRepo } from '../helpers/repo.js';
@@ -90,6 +90,26 @@ describe('installClaudeCodeHooks', () => {
     await installClaudeCodeHooks(dir, 'node dist/cli.js'); // switching command replaces, doesn't duplicate
     const switched = JSON.parse(await readFile(path.join(dir, '.claude', 'settings.json'), 'utf8'));
     expect(switched.hooks.SessionStart).toEqual([{ hooks: [{ type: 'command', command: 'node dist/cli.js run-hook claude-code', timeout: 30 }] }]);
+  });
+});
+
+describe('anchorHookCommand', () => {
+  it('points relative paths to repo files at $CLAUDE_PROJECT_DIR, so hooks work from subfolders', async () => {
+    const { dir } = await makeRepo();
+    await mkdir(path.join(dir, '.sticky-note', 'bin'), { recursive: true });
+    await writeFile(path.join(dir, '.sticky-note', 'bin', 'cli.js'), '');
+
+    expect(anchorHookCommand(dir, 'node .sticky-note/bin/cli.js')).toBe('node "$CLAUDE_PROJECT_DIR/.sticky-note/bin/cli.js"');
+    expect(anchorHookCommand(dir, 'node .sticky-note\\bin\\cli.js')).toBe('node "$CLAUDE_PROJECT_DIR/.sticky-note/bin/cli.js"');
+    // Already anchored, not a file, or an installed command: left as given.
+    expect(anchorHookCommand(dir, 'node "$CLAUDE_PROJECT_DIR/.sticky-note/bin/cli.js"')).toBe('node "$CLAUDE_PROJECT_DIR/.sticky-note/bin/cli.js"');
+    expect(anchorHookCommand(dir, 'npx --no-install sticky-note-cli')).toBe('npx --no-install sticky-note-cli');
+  });
+
+  it('reports script paths that do not exist', async () => {
+    const { dir } = await makeRepo();
+    expect(missingHookFiles(dir, 'node "$CLAUDE_PROJECT_DIR/nope/cli.js"')).toEqual(['nope/cli.js']);
+    expect(missingHookFiles(dir, 'npx --no-install sticky-note-cli')).toEqual([]);
   });
 });
 

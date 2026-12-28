@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { cleanupTmpDirs } from '../helpers/repo.js';
@@ -343,5 +344,35 @@ describe('e2e 6: resuming a thread, including handing it to a teammate', () => {
     expect(final.sessions).toHaveLength(3);
     expect(final.files).toContain('src/checkout/tests.ts');
     expect(final.contributors.map((c: { name: string }) => c.name).sort()).toEqual(['Alice', 'Bob']);
+  });
+});
+
+describe('e2e: init --vendor', () => {
+  it('hooks run from a subfolder with its own package.json, as Claude Code runs them', async () => {
+    const { team } = await makeTeam('Alice');
+    const [alice] = team as [(typeof team)[0]];
+
+    step('init --vendor copies sticky-note into the repo and points hooks at it');
+    expect((await sn(alice.dir, ['init', '--vendor'])).code).toBe(0);
+    expect(existsSync(path.join(alice.dir, '.sticky-note', 'bin', 'cli.js'))).toBe(true);
+    const settings = JSON.parse(await readFile(path.join(alice.dir, '.claude', 'settings.json'), 'utf8'));
+    const command: string = settings.hooks.SessionStart[0].hooks[0].command;
+    expect(command).toBe('node "$CLAUDE_PROJECT_DIR/.sticky-note/bin/cli.js" run-hook claude-code');
+    const mcp = JSON.parse(await readFile(path.join(alice.dir, '.mcp.json'), 'utf8'));
+    expect(mcp.mcpServers['sticky-note'].args).toEqual(['${CLAUDE_PROJECT_DIR:-.}/.sticky-note/bin/cli.js', 'mcp']);
+
+    step('Claude Code opened in backend/ runs the hook through bash and it works');
+    const backend = path.join(alice.dir, 'backend');
+    await mkdir(backend);
+    await writeFile(path.join(backend, 'package.json'), '{}');
+    const payload = JSON.stringify({ session_id: 'v1', cwd: backend, hook_event_name: 'SessionStart', source: 'startup' });
+    const r = spawnSync('bash', ['-c', command], { cwd: backend, input: payload, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: alice.dir } });
+    expect(r.stderr).not.toMatch(/Cannot find module/);
+    expect(r.status).toBe(0);
+
+    step('re-running init keeps one hook per event');
+    await sn(alice.dir, ['init', '--vendor']);
+    const again = JSON.parse(await readFile(path.join(alice.dir, '.claude', 'settings.json'), 'utf8'));
+    expect(again.hooks.SessionStart).toHaveLength(1);
   });
 });

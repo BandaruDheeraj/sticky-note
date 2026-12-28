@@ -1,10 +1,35 @@
+import { statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { splitCommand } from '../../mcp/install.js';
 import { CLAUDE_CODE_EVENTS } from '../adapters/claude-code.js';
 import { EDIT_TOOL_NAMES, READ_TOOL_NAMES } from '../edited-files.js';
 
 export const DEFAULT_HOOK_COMMAND = 'npx --no-install sticky-note-cli';
 export const CLAUDE_SETTINGS_PATH = path.join('.claude', 'settings.json');
+
+const isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+
+/**
+ * Claude Code runs hooks from whatever folder it was opened in, so a relative
+ * path like `node .sticky-note/bin/cli.js` breaks in a subfolder such as backend/.
+ * Rewrites every word that names a file in the repo to start at $CLAUDE_PROJECT_DIR.
+ */
+export function anchorHookCommand(repoRoot: string, hookCommand: string): string {
+  const words = splitCommand(hookCommand);
+  const relative = (w: string) => !path.isAbsolute(w) && !w.includes('$') && isFile(path.join(repoRoot, w));
+  if (!words.some(relative)) return hookCommand;
+  return words
+    .map((w) => (relative(w) ? `"$CLAUDE_PROJECT_DIR/${path.normalize(w).replaceAll('\\', '/')}"` : /\s/.test(w) ? `"${w}"` : w))
+    .join(' ');
+}
+
+/** Script paths (*.js) in the hook command that don't exist, so init can warn before every hook fails. */
+export function missingHookFiles(repoRoot: string, hookCommand: string): string[] {
+  return splitCommand(hookCommand)
+    .map((w) => w.replace(/^\$\{?CLAUDE_PROJECT_DIR\}?[\\/]/, ''))
+    .filter((w) => /\.[cm]?js$/.test(w) && !isFile(path.resolve(repoRoot, w)));
+}
 
 interface HookEntry {
   type: string;
