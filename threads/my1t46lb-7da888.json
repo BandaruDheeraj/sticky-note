@@ -27,11 +27,13 @@
       "agent": "claude-code",
       "startedAt": "2026-12-24T16:53:38.773Z",
       "endedAt": null,
-      "lastActiveAt": "2026-12-28T10:53:01.970Z"
+      "lastActiveAt": "2026-12-28T10:58:04.144Z"
     }
   ],
-  "commits": [],
+  "commits": [
+    "ba09ca675e266fdadc1e90e5e864f635e4e6df72"
+  ],
   "createdAt": "2026-12-24T16:59:39.743Z",
-  "updatedAt": "2026-12-28T10:09:12.109Z",
+  "updatedAt": "2026-12-28T10:58:04.144Z",
   "closedAt": null
 }
