@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mveg5yzi-56c2db",
   "title": "are you working",
-  "status": "active",
+  "status": "closed",
   "workType": "other",
   "author": {
     "name": "Keshav Ailaney",
@@ -16,17 +16,19 @@
   ],
   "branch": "ailaney-rewrite",
   "files": [],
-  "narrative": "",
+  "narrative": "Closed automatically: no files or commits, and no activity for a day.",
   "failedApproaches": [],
   "sessions": [
     {
       "id": "97d7c659-10e0-4ce0-8032-2a8687533836",
       "agent": "claude-code",
       "startedAt": "2026-10-18T23:18:57.081Z",
-      "endedAt": null
+      "endedAt": null,
+      "lastActiveAt": null
     }
   ],
+  "commits": [],
   "createdAt": "2026-10-18T23:19:01.470Z",
-  "updatedAt": "2026-10-18T23:19:01.470Z",
-  "closedAt": null
+  "updatedAt": "2026-12-31T16:52:40.430Z",
+  "closedAt": "2026-12-31T16:52:40.430Z"
 }
