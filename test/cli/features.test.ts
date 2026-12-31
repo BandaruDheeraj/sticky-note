@@ -85,20 +85,39 @@ describe('gc command', () => {
   it('marks idle open threads stale and expires old closed ones, with a dry run first', async () => {
     const { dir, store } = await setup();
     const old = new Date(Date.now() - 30 * DAY);
-    const idle = thread('Idle work', {}, old);
+    const idle = thread('Idle work', { files: ['src/a.ts'] }, old);
+    const empty = thread('Just a question', {}, old);
     const closedOld = { ...thread('Finished long ago', {}, old), status: 'closed' as const, closedAt: old.toISOString() };
     await store.save(idle);
+    await store.save(empty);
     await store.save(closedOld);
     await store.saveTranscript(closedOld.id, 'sess-x', TRANSCRIPT);
 
     const dry = await runCli(['gc', '--dry-run', '--json'], { cwd: dir });
-    expect(dry.json()).toMatchObject({ dryRun: true, stale: [idle.id], expired: [closedOld.id] });
+    expect(dry.json()).toMatchObject({ dryRun: true, stale: [idle.id], closed: [empty.id], expired: [closedOld.id] });
     expect((await store.get(idle.id))!.status).toBe('active');
 
     await runCli(['gc'], { cwd: dir });
     expect((await store.get(idle.id))!.status).toBe('stale');
+    expect((await store.get(empty.id))!.status).toBe('closed');
     expect(await store.get(closedOld.id)).toMatchObject({ status: 'expired', title: '(expired)' });
     expect(await store.listTranscripts(closedOld.id)).toEqual([]);
+  });
+});
+
+describe('sync applies retention', () => {
+  it('marks idle threads stale and closes empty ones, but never expires anything', async () => {
+    const { dir, store } = await setup();
+    const old = new Date(Date.now() - 30 * DAY);
+    const idle = thread('Idle work', { files: ['src/a.ts'] }, old);
+    const empty = thread('Just a question', {}, old);
+    const closedOld = { ...thread('Finished long ago', {}, old), status: 'closed' as const, closedAt: old.toISOString() };
+    for (const t of [idle, empty, closedOld]) await store.save(t);
+
+    await runCli(['sync'], { cwd: dir });
+    expect((await store.get(idle.id))!.status).toBe('stale');
+    expect((await store.get(empty.id))!.status).toBe('closed');
+    expect((await store.get(closedOld.id))!.status).toBe('closed'); // expiry stays in gc
   });
 });
 

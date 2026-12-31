@@ -3,9 +3,10 @@ import { defineCommand } from '../command.js';
 
 export const gcCommand = defineCommand({
   name: 'gc',
-  summary: 'Mark idle threads stale and expire old closed ones',
+  summary: 'Mark idle threads stale, close empty ones, and expire old closed ones',
   description:
     'Active threads with no activity for staleDays become stale; they still show in the thread list until closed or resumed. ' +
+    'Idle threads with no files, commits or failed approaches are closed after a day. ' +
     'Stuck threads are left alone. Closed threads idle for staleDays are expired: their notes, files, and transcripts are deleted, ' +
     'and only the id, author, and dates remain.',
   options: {
@@ -24,11 +25,13 @@ export const gcCommand = defineCommand({
       dryRun,
       staleDays: config.staleDays,
       stale: plan.stale.map((t) => t.id),
+      closed: plan.closed.map((t) => t.id),
       expired: plan.expired.map((t) => t.id),
     });
 
     if (!dryRun) {
       for (const thread of plan.stale) await store.save(thread, `thread ${thread.id}: stale`);
+      for (const thread of plan.closed) await store.save(thread, `thread ${thread.id}: closed (nothing changed)`);
       for (const thread of plan.expired) {
         await store.save(thread, `thread ${thread.id}: expired`);
         await store.removeTranscripts(thread.id);
@@ -40,7 +43,10 @@ export const gcCommand = defineCommand({
     }
 
     const verb = dryRun ? 'Would mark' : 'Marked';
-    out.print(`${verb} ${plan.stale.length} thread(s) stale and ${dryRun ? 'expire' : 'expired'} ${plan.expired.length} closed thread(s), after ${config.staleDays} days.`);
-    if (dryRun && plan.stale.length + plan.expired.length > 0) out.print(out.style('Run without --dry-run to apply.', 'dim'));
+    out.print(
+      `${verb} ${plan.stale.length} thread(s) stale, ${dryRun ? 'close' : 'closed'} ${plan.closed.length} that changed nothing, ` +
+        `and ${dryRun ? 'expire' : 'expired'} ${plan.expired.length} closed thread(s), after ${config.staleDays} days.`,
+    );
+    if (dryRun && plan.stale.length + plan.closed.length + plan.expired.length > 0) out.print(out.style('Run without --dry-run to apply.', 'dim'));
   },
 });

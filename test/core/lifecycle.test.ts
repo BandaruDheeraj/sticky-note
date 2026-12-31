@@ -72,6 +72,19 @@ describe('retention', () => {
     expect(planRetention([withLiveSession], 14, now).expired).toEqual([]);
   });
 
+  it('closes an idle thread that changed nothing after a day, and leaves the rest alone', () => {
+    const empty = thread({ ageDays: 2, files: [] });
+    const fresh = thread({ ageDays: 0, files: [] });
+    const withFailure = thread({ ageDays: 2, files: [], failedApproaches: [{ description: 'npm test', reason: 'boom', at: daysAgo(2).toISOString() }] });
+    const stuck = { ...thread({ ageDays: 2, files: [] }), status: 'stuck' as const };
+    const staleEmpty = { ...thread({ ageDays: 20, files: [] }), status: 'stale' as const };
+    const plan = planRetention([empty, fresh, withFailure, stuck, staleEmpty], 14, now);
+    expect(plan.closed.map((t) => t.id)).toEqual([empty.id, staleEmpty.id]);
+    expect(plan.closed[0]).toMatchObject({ status: 'closed', closedAt: now.toISOString() });
+    expect(plan.closed[0]!.narrative).toContain('Closed automatically');
+    expect(plan.stale).toEqual([]);
+  });
+
   it('refuses to record work on a tombstone', () => {
     const tomb = expireThread(thread({ ageDays: 40 }), now);
     expect(recordActivity(tomb, { files: ['x.ts'], person: author, now })).toBe(tomb);
