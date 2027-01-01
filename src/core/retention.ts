@@ -2,7 +2,12 @@ import { closeThread, DAY_MS, expireThread, isOpen, lastActivityAt, markStale, t
 
 /** A thread that changed nothing (no files, commits or failed approaches) is closed after this long idle. */
 export const EMPTY_CLOSE_MS = DAY_MS;
-export const EMPTY_CLOSE_NOTE = 'Closed automatically: no files or commits, and no activity for a day.';
+/**
+ * ...but only if every session on it was short. Shell commands and other tools change files
+ * without being tracked, so a long session with no recorded files may still have done real work.
+ */
+export const SHORT_SESSION_MS = 30 * 60_000;
+export const EMPTY_CLOSE_NOTE = 'Closed automatically: a short session with no files or commits, and no activity for a day.';
 
 /**
  * What retention would change: open threads gone idle become stale, idle threads that left nothing
@@ -39,7 +44,11 @@ export function planRetention(threads: Thread[], staleDays: number, now: Date): 
   return plan;
 }
 
-/** Nothing a teammate could learn from: no files touched, no commits, no failed approaches. */
+/** Nothing a teammate could learn from: no files touched, no commits, no failed approaches, and only short sessions. */
 function isEmpty(thread: Thread): boolean {
-  return thread.files.length === 0 && thread.commits.length === 0 && thread.failedApproaches.length === 0;
+  const short = thread.sessions.every((s) => {
+    const end = s.endedAt ?? s.lastActiveAt ?? thread.updatedAt;
+    return Date.parse(end) - Date.parse(s.startedAt) <= SHORT_SESSION_MS;
+  });
+  return short && thread.files.length === 0 && thread.commits.length === 0 && thread.failedApproaches.length === 0;
 }

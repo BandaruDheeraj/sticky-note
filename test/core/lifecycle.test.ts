@@ -85,6 +85,20 @@ describe('retention', () => {
     expect(plan.stale).toEqual([]);
   });
 
+  it('keeps an empty thread open when its session ran long, since shell work is not tracked', () => {
+    const long = thread({
+      ageDays: 3,
+      files: [],
+      sessions: [{ id: 's1', agent: 'claude-code', startedAt: daysAgo(4).toISOString(), endedAt: null, lastActiveAt: daysAgo(3).toISOString() }],
+    });
+    const short = thread({
+      ageDays: 3,
+      files: [],
+      sessions: [{ id: 's2', agent: 'claude-code', startedAt: daysAgo(3).toISOString(), endedAt: null, lastActiveAt: new Date(daysAgo(3).getTime() + 5 * 60_000).toISOString() }],
+    });
+    expect(planRetention([long, short], 14, now).closed.map((t) => t.id)).toEqual([short.id]);
+  });
+
   it('refuses to record work on a tombstone', () => {
     const tomb = expireThread(thread({ ageDays: 40 }), now);
     expect(recordActivity(tomb, { files: ['x.ts'], person: author, now })).toBe(tomb);

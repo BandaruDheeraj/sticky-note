@@ -28,6 +28,8 @@ export interface HookDeps {
   sessions: SessionStore;
   identity: Person;
   repoRoot: string;
+  /** Roots of the repo's other worktrees (not the data worktree), so edits made there count too. */
+  otherWorktrees(): Promise<string[]>;
   currentBranch(): Promise<string | null>;
   /** Start a detached sync so hooks never wait on the network. */
   syncInBackground(): void;
@@ -145,7 +147,7 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
       });
 
     case 'tool-before': {
-      const files = editedFiles(event.toolName, event.toolInput, event.cwd, deps.repoRoot);
+      const { edited: files } = await toolFiles(event, deps);
       if (files.length === 0) return {};
       return deps.sessions.update<HookResult>(event.sessionId, async (cur) => {
         let state = cur ?? freshSession(event, deps);
@@ -187,8 +189,7 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
     }
 
     case 'tool-used': {
-      const edited = editedFiles(event.toolName, event.toolInput, event.cwd, deps.repoRoot);
-      const touched = touchedFiles(event.toolName, event.toolInput, event.cwd, deps.repoRoot);
+      const { edited, touched } = await toolFiles(event, deps);
       if (touched.length === 0) return {};
       return deps.sessions.update<HookResult>(event.sessionId, async (cur) => {
         let state = cur ?? freshSession(event, deps);
@@ -272,6 +273,22 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
       return {};
     }
   }
+}
+
+/**
+ * Repo files a tool call edited and touched. Asks git for the repo's other worktrees only when
+ * the path is outside this one, so the usual edit costs no extra git call.
+ */
+async function toolFiles(
+  event: { toolName: string; toolInput: Record<string, unknown>; cwd: string },
+  deps: HookDeps,
+): Promise<{ edited: string[]; touched: string[] }> {
+  const pick = (roots: string[]) => ({
+    edited: editedFiles(event.toolName, event.toolInput, event.cwd, roots),
+    touched: touchedFiles(event.toolName, event.toolInput, event.cwd, roots),
+  });
+  const here = pick([deps.repoRoot]);
+  return here.touched.length ? here : pick([deps.repoRoot, ...(await deps.otherWorktrees())]);
 }
 
 /** Commit the session's planned thread and pending files; returns the updated session state. */

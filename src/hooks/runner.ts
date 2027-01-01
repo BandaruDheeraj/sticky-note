@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { Services } from '../cli/context.js';
 import { syncInBackground } from '../core/background-sync.js';
 import type { AgentAdapter, HookEvent } from './events.js';
@@ -45,6 +46,16 @@ export async function runHook(adapter: AgentAdapter, rawInput: string, eventHint
       sessions,
       identity,
       repoRoot,
+      otherWorktrees: async () => {
+        const out = await services!.git().tryRun(['worktree', 'list', '--porcelain']);
+        // sticky-note's own data worktree lives inside .git; it isn't code.
+        const gitDir = path.resolve(await services!.git().commonDir());
+        return (out ?? '')
+          .split('\n')
+          .filter((line) => line.startsWith('worktree '))
+          .map((line) => path.resolve(line.slice('worktree '.length)))
+          .filter((root) => root !== path.resolve(repoRoot) && !root.startsWith(gitDir + path.sep));
+      },
       currentBranch: () => services!.git().currentBranch(),
       syncInBackground: () => syncInBackground(repoRoot, log.file),
       consumeResumeIntent: () => resumeIntent.consume(),

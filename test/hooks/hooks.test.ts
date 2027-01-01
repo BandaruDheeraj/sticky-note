@@ -56,6 +56,11 @@ describe('editedFiles', () => {
     expect(editedFiles('NotebookEdit', { notebook_path: '/repo/n.ipynb' }, '/repo', '/repo')).toEqual(['n.ipynb']);
     expect(editedFiles('Read', { file_path: '/repo/a.ts' }, '/repo', '/repo')).toEqual([]);
     expect(editedFiles('Edit', { file_path: '/elsewhere/a.ts' }, '/repo', '/repo')).toEqual([]);
+    // Other worktrees of the same repo count; a worktree nested in the checkout maps to its own paths.
+    const roots = ['/repo', '/repo-feature', '/repo/.claude/worktrees/agent'];
+    expect(editedFiles('Edit', { file_path: '/repo-feature/src/a.ts' }, '/repo', roots)).toEqual(['src/a.ts']);
+    expect(editedFiles('Edit', { file_path: '/repo/.claude/worktrees/agent/src/b.ts' }, '/repo', roots)).toEqual(['src/b.ts']);
+    expect(editedFiles('Edit', { file_path: '/elsewhere/a.ts' }, '/repo', roots)).toEqual([]);
   });
 });
 
@@ -126,6 +131,20 @@ describe('run-hook claude-code', () => {
     const commits = async () => Number(await repo.git.run(['rev-list', '--count', BRANCH]));
     return { ...repo, hook, store, commits };
   }
+
+  it("records edits made in another worktree of the same repo", async () => {
+    const { dir, git, hook, store } = await setup();
+    const other = `${dir}-feature`;
+    await git.run(['worktree', 'add', '-q', '-b', 'feature', other]);
+
+    await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Add experiment tests' });
+    await hook({ hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: { file_path: path.join(other, 'src', 'experiments.test.ts') } });
+    await hook({ hook_event_name: 'Stop' });
+
+    const [thread] = (await store.list()).threads;
+    expect(thread!.files).toEqual(['src/experiments.test.ts']);
+    await git.run(['worktree', 'remove', '--force', other]);
+  });
 
   it('captures a session as a thread', async () => {
     const { dir, git, hook, store, commits } = await setup();
