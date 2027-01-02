@@ -8,6 +8,7 @@ import { localStateDir } from '../../src/core/paths.js';
 import { GitBranchStore } from '../../src/core/store/git-branch-store.js';
 import { claudeCodeAdapter } from '../../src/hooks/adapters/claude-code.js';
 import { editedFiles } from '../../src/hooks/edited-files.js';
+import { parseStatusZ } from '../../src/hooks/runner.js';
 import { anchorHookCommand, installClaudeCodeHooks, missingHookFiles } from '../../src/hooks/install/claude-code.js';
 import { closeThread, createThread } from '../../src/core/thread.js';
 import { runCli } from '../helpers/cli.js';
@@ -118,6 +119,13 @@ describe('anchorHookCommand', () => {
   });
 });
 
+describe('parseStatusZ', () => {
+  it('reads paths from git status -z, taking the new path of a rename', () => {
+    expect(parseStatusZ(' M src/a.ts\0?? new file.ts\0R  src/b.ts\0src/old-b.ts\0')).toEqual(['src/a.ts', 'new file.ts', 'src/b.ts']);
+    expect(parseStatusZ('')).toEqual([]);
+  });
+});
+
 describe('run-hook claude-code', () => {
   async function setup(opts: { remote?: string } = {}) {
     const repo = await makeRepo(opts.remote ? { remote: opts.remote } : {});
@@ -144,6 +152,24 @@ describe('run-hook claude-code', () => {
     const [thread] = (await store.list()).threads;
     expect(thread!.files).toEqual(['src/experiments.test.ts']);
     await git.run(['worktree', 'remove', '--force', other]);
+  });
+
+  it('credits files changed by shell commands and commits, but not ones changed before the session', async () => {
+    const { dir, git, hook, store } = await setup();
+    await writeFile(path.join(dir, 'before.txt'), 'already dirty');
+
+    await hook({ hook_event_name: 'SessionStart', source: 'startup' });
+    await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Regenerate the fixtures' });
+    // What a Bash command would do: change one file, and write and commit another.
+    await mkdir(path.join(dir, 'fixtures'), { recursive: true });
+    await writeFile(path.join(dir, 'fixtures', 'meals.json'), '[]');
+    await writeFile(path.join(dir, 'committed.ts'), 'export {};');
+    await git.run(['add', 'committed.ts']);
+    await git.run(['commit', '-q', '-m', 'Add committed.ts']);
+    await hook({ hook_event_name: 'Stop' });
+
+    const [thread] = (await store.list()).threads;
+    expect(thread!.files.sort()).toEqual(['committed.ts', 'fixtures/meals.json']);
   });
 
   it('captures a session as a thread', async () => {

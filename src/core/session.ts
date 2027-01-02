@@ -38,6 +38,13 @@ export const SessionState = z.object({
   warnedFiles: z.array(z.string()).default([]),
   /** Files the agent has read or edited; their history is shown on first touch only. */
   touchedFiles: z.array(z.string()).default([]),
+  /** Other worktrees of the repo this session has edited in; their git status is checked too. */
+  editRoots: z.array(z.string()).default([]),
+  /**
+   * Changed files per checkout (root → paths from git status) at the last turn end, so files
+   * that became changed during a turn (e.g. by a shell command) are credited to the session.
+   */
+  dirty: z.record(z.array(z.string())).default({}),
   /** HEAD when the session began; my commits after it are attributed to the session's thread. */
   baseHead: z.string().nullable().default(null),
   /** Last background sync started by this session. */

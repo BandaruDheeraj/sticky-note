@@ -20,6 +20,9 @@ import { renderClaimWarning, renderContext, renderOverlapWarning, renderResume }
 import { editedFiles, touchedFiles } from './edited-files.js';
 import type { HookEvent, HookResult } from './events.js';
 
+/** Above this many changed files in a checkout, git status isn't used to credit files. */
+const MAX_TRACKED_CHANGES = 2000;
+
 /** How much of a long first prompt is kept in the thread's notes. */
 const MAX_PROMPT_NOTE = 500;
 
@@ -30,6 +33,10 @@ export interface HookDeps {
   repoRoot: string;
   /** Roots of the repo's other worktrees (not the data worktree), so edits made there count too. */
   otherWorktrees(): Promise<string[]>;
+  /** Repo paths with uncommitted changes (incl. untracked) in the checkout at `root`; null if git fails. */
+  changedFiles(root: string): Promise<string[] | null>;
+  /** Files changed by these commits. */
+  commitFiles(commits: string[]): Promise<string[]>;
   currentBranch(): Promise<string | null>;
   /** Start a detached sync so hooks never wait on the network. */
   syncInBackground(): void;
@@ -80,6 +87,8 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
       const result = await deps.sessions.update<HookResult>(event.sessionId, async (cur) => {
         const base = cur ?? freshSession(event, deps);
         let state: SessionState = { ...base, baseHead: base.baseHead ?? (await deps.head()), lastSyncAt: deps.now().toISOString() };
+        // Baseline, so changes already present when the session starts aren't credited to it.
+        state = await noteChangedFiles(state, deps);
 
         const resumed = await tryResume(state, deps);
         if (resumed) {
@@ -189,10 +198,11 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
     }
 
     case 'tool-used': {
-      const { edited, touched } = await toolFiles(event, deps);
+      const { edited, touched, root } = await toolFiles(event, deps);
       if (touched.length === 0) return {};
       return deps.sessions.update<HookResult>(event.sessionId, async (cur) => {
         let state = cur ?? freshSession(event, deps);
+        if (root && edited.length && !state.editRoots.includes(root)) state = { ...state, editRoots: [...state.editRoots, root] };
         if (edited.length) state = { ...state, ...recordProgress(state), pendingFiles: [...new Set([...state.pendingFiles, ...edited])], updatedAt: deps.now().toISOString() };
 
         // Reads: show the file's history on first touch (edits already got it before the edit).
@@ -225,7 +235,7 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
     case 'turn-end':
       await deps.sessions.update(event.sessionId, async (cur) => {
         if (!cur) return { next: null, result: undefined };
-        let state = await flush(cur, deps);
+        let state = await flush(await noteChangedFiles(cur, deps), deps);
         const sinceSync = state.lastSyncAt ? deps.now().getTime() - Date.parse(state.lastSyncAt) : Infinity;
         // Publish a brand-new thread right away so teammates see the session; otherwise throttle.
         const justCreated = !cur.threadId && state.threadId !== null;
@@ -238,7 +248,9 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
             const commits = state.baseHead ? (await deps.myCommitsSince(state.baseHead)).filter((c) => !thread.commits.includes(c)) : [];
             // A thread created this turn already carries a fresh heartbeat.
             if ((syncDue && !justCreated) || commits.length) {
-              const beat = heartbeat(thread, state.sessionId, { commits, now: deps.now() });
+              let beat = heartbeat(thread, state.sessionId, { commits, now: deps.now() });
+              // Files a commit changed count too, even if they never showed as changed between turns.
+              if (commits.length) beat = recordActivity(beat, { files: await deps.commitFiles(commits), person: deps.identity, now: deps.now() });
               if (beat !== thread) await deps.store.save(beat, `thread ${thread.id}: ${commits.length ? `${commits.length} commit(s)` : 'heartbeat'}`);
             }
           }
@@ -282,13 +294,37 @@ async function dispatch(event: HookEvent, deps: HookDeps): Promise<HookResult> {
 async function toolFiles(
   event: { toolName: string; toolInput: Record<string, unknown>; cwd: string },
   deps: HookDeps,
-): Promise<{ edited: string[]; touched: string[] }> {
+): Promise<{ edited: string[]; touched: string[]; root?: string }> {
   const pick = (roots: string[]) => ({
     edited: editedFiles(event.toolName, event.toolInput, event.cwd, roots),
     touched: touchedFiles(event.toolName, event.toolInput, event.cwd, roots),
   });
   const here = pick([deps.repoRoot]);
-  return here.touched.length ? here : pick([deps.repoRoot, ...(await deps.otherWorktrees())]);
+  if (here.touched.length) return here;
+  for (const root of await deps.otherWorktrees()) {
+    const there = pick([root]);
+    if (there.touched.length) return { ...there, root };
+  }
+  return here;
+}
+
+/**
+ * Credit files that became changed since the last check (by any tool, including shell commands) to the
+ * session, by comparing git status in its own checkout and the worktrees it edited in. A checkout seen for
+ * the first time only sets the baseline. Two sessions sharing one checkout may both be credited.
+ */
+async function noteChangedFiles(state: SessionState, deps: HookDeps): Promise<SessionState> {
+  const dirty = { ...state.dirty };
+  const found: string[] = [];
+  for (const root of [deps.repoRoot, ...state.editRoots]) {
+    const now = await deps.changedFiles(root);
+    // Skip a checkout git can't read, or one so full of changes (e.g. unignored build output) it would bloat the session file.
+    if (now === null || now.length > MAX_TRACKED_CHANGES) continue;
+    const before = dirty[root];
+    if (before) found.push(...now.filter((f) => !before.includes(f)));
+    dirty[root] = now;
+  }
+  return { ...state, dirty, pendingFiles: [...new Set([...state.pendingFiles, ...found])] };
 }
 
 /** Commit the session's planned thread and pending files; returns the updated session state. */

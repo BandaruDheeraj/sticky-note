@@ -56,6 +56,14 @@ export async function runHook(adapter: AgentAdapter, rawInput: string, eventHint
           .map((line) => path.resolve(line.slice('worktree '.length)))
           .filter((root) => root !== path.resolve(repoRoot) && !root.startsWith(gitDir + path.sep));
       },
+      changedFiles: async (root) => {
+        const out = await services!.git().at(root).tryRun(['status', '--porcelain', '-z', '--untracked-files=all']);
+        return out === null ? null : parseStatusZ(out);
+      },
+      commitFiles: async (commits) => {
+        const out = await services!.git().tryRun(['show', '--name-only', '--format=', ...commits]);
+        return [...new Set((out ?? '').split('\n').filter(Boolean))];
+      },
       currentBranch: () => services!.git().currentBranch(),
       syncInBackground: () => syncInBackground(repoRoot, log.file),
       consumeResumeIntent: () => resumeIntent.consume(),
@@ -84,4 +92,17 @@ export async function runHook(adapter: AgentAdapter, rawInput: string, eventHint
     if (process.env.STICKY_DEBUG || !log) process.stderr.write(`sticky-note hook error (${where}): ${message}\n`);
     return '';
   }
+}
+
+/** Paths from `git status --porcelain -z` (renames give the new path). */
+export function parseStatusZ(out: string): string[] {
+  const parts = out.split('\0');
+  const files: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i]!;
+    if (entry.length < 4) continue;
+    files.push(entry.slice(3));
+    if (entry[0] === 'R' || entry[0] === 'C') i++; // next part is the old path
+  }
+  return files;
 }
